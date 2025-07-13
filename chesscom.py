@@ -68,3 +68,27 @@ def get_json(url: str, use_cache: bool = True):
             continue
         return None
     return None
+
+
+def profile(username):
+    return get_json(f"{BASE}/player/{username.lower()}")
+
+
+def stats(username):
+    return get_json(f"{BASE}/player/{username.lower()}/stats")
+
+
+def archives(username):
+    return get_json(f"{BASE}/player/{username.lower()}/games/archives")
+
+
+def month(username, yyyy: int, mm: int, use_cache: bool = True):
+    return get_json(f"{BASE}/player/{username.lower()}/games/{yyyy}/{mm:02d}", use_cache=use_cache)
+
+
+def titled(title):
+    return get_json(f"{BASE}/titled/{title}")
+
+
+def country_players(cc):
+    return get_json(f"{BASE}/country/{cc}/players")
