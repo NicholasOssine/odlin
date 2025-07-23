@@ -3,6 +3,8 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 import numpy as np
+import pandas as pd
+import timeparse
 
 T1_KEYS = [
     "t1_n_clock_games",
@@ -50,6 +52,108 @@ def _corr(a, b, min_n=100):
     if m.sum() < min_n or a[m].std() < 1e-9 or b[m].std() < 1e-9:
         return np.nan
     return float(np.corrcoef(a[m], b[m])[0, 1])
+
+
+def _pool(stats_obj, key):
+    d = (stats_obj or {}).get(key) or {}
+    last = d.get("last") or {}
+    best = d.get("best") or {}
+    rec = d.get("record") or {}
+    n = sum(int(rec.get(k) or 0) for k in ("win", "loss", "draw"))
+    return last.get("rating"), last.get("rd"), best.get("rating"), n
+
+
+def _tier0(profile, stats_obj, games: pd.DataFrame):
+    f = {}
+    last_ts = int(games["end_time"].max())
+    first_ts = int(games["end_time"].min())
+
+    joined = (profile or {}).get("joined")
+    f["t0_account_age_days"] = (last_ts - joined) / 86400 if joined else np.nan
+    f["t0_followers_log"] = float(np.log1p((profile or {}).get("followers") or 0))
+    f["t0_is_premium"] = float((profile or {}).get("status") == "premium")
+
+    br, brd, bb, bn = _pool(stats_obj, "chess_blitz")
+    rr, rrd, rb, rn = _pool(stats_obj, "chess_rapid")
+    f["t0_blitz_rating"], f["t0_blitz_rd"], f["t0_blitz_best"], f["t0_blitz_games"] = (
+        br or np.nan,
+        brd or np.nan,
+        bb or np.nan,
+        bn,
+    )
+    f["t0_rapid_rating"], f["t0_rapid_rd"], f["t0_rapid_best"], f["t0_rapid_games"] = (
+        rr or np.nan,
+        rrd or np.nan,
+        rb or np.nan,
+        rn,
+    )
+
+    total = 0
+    for k, d in (stats_obj or {}).items():
+        if isinstance(d, dict) and k.startswith("chess_"):
+            rec = d.get("record") or {}
+            total += sum(int(rec.get(x) or 0) for x in ("win", "loss", "draw"))
+    f["t0_total_games_all"] = total or np.nan
+
+    if br and rr:
+        f["t0_pool_delta"] = rr - br
+        f["t0_pool_delta_conf"] = (rr - br) * min(np.log1p(bn), np.log1p(rn))
+    else:
+        f["t0_pool_delta"] = np.nan
+        f["t0_pool_delta_conf"] = np.nan
+
+    n_blitz = int((games["time_class"] == "blitz").sum())
+    n_rapid = int((games["time_class"] == "rapid").sum())
+    f["t0_frac_blitz"] = n_blitz / len(games)
+    primary = "blitz" if n_blitz >= n_rapid else "rapid"
+    prim_rating = {"blitz": br, "rapid": rr}[primary]
+    if not prim_rating:
+        g = games[games["time_class"] == primary]
+        prim_rating = float(g["own_rating"].dropna().iloc[-1]) if len(g) else np.nan
+    f["t0_rating_primary"] = prim_rating
+
+    g = games[games["time_class"] == primary].dropna(subset=["own_rating"])
+    t = g["end_time"].to_numpy(dtype=float)
+    r = g["own_rating"].to_numpy(dtype=float)
+    f.update(_trajectory(t, r))
+
+    gg = games.dropna(subset=["own_rating", "opp_rating"])
+    if len(gg) >= 15:
+        own = gg["own_rating"].to_numpy(float)
+        opp = gg["opp_rating"].to_numpy(float)
+        exp = 1.0 / (1.0 + 10 ** ((opp - own) / 400.0))
+        resid = gg["score"].to_numpy(float) - exp
+        f["t0_perf_resid_50"] = float(resid[-50:].mean())
+        f["t0_perf_resid_all"] = float(resid.mean())
+    else:
+        f["t0_perf_resid_50"] = np.nan
+        f["t0_perf_resid_all"] = np.nan
+
+    f["t0_winrate"] = float((games["score"] == 1.0).mean())
+    f["t0_avg_opp_delta"] = float((games["opp_rating"] - games["own_rating"]).mean())
+
+    ups = games[(games["opp_rating"] - games["own_rating"]) >= 150]
+    f["t0_upset_rate"] = float((ups["score"] == 1.0).mean()) if len(ups) >= 5 else np.nan
+    wins = games[games["score"] == 1.0]
+    f["t0_best_win_delta"] = float((wins["opp_rating"] - wins["own_rating"]).max()) if len(wins) else np.nan
+
+    best = cur = 0
+    for s in games["score"]:
+        cur = cur + 1 if s == 1.0 else 0
+        best = max(best, cur)
+    f["t0_streak_max_win"] = best
+
+    f["t0_my_timeout_rate"] = float(games["my_code"].isin(timeparse.LOSS_TIMEOUT).mean())
+    f["t0_opp_timeout_rate"] = float(games["opp_code"].isin(timeparse.LOSS_TIMEOUT).mean())
+    f["t0_opp_resign_rate"] = float((games["opp_code"] == "resigned").mean())
+
+    span_days = max((last_ts - first_ts) / 86400, 1.0)
+    days = pd.Series([_utc_date(ts) for ts in games["end_time"]])
+    per_day = days.value_counts()
+    f["t0_games_per_day"] = len(games) / span_days
+    f["t0_active_days_frac"] = len(per_day) / span_days if span_days >= 2 else np.nan
+    f["t0_burstiness"] = float(per_day.std() / per_day.mean()) if len(per_day) >= 5 else np.nan
+    return f
 
 
 def _trajectory(t: np.ndarray, r: np.ndarray):
