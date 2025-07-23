@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
+import config
 import numpy as np
 import pandas as pd
 import timeparse
@@ -194,3 +195,82 @@ def _trajectory(t: np.ndarray, r: np.ndarray):
     if n >= 10:
         out["t0_volatility"] = float(np.std(np.diff(r)))
     return out
+
+
+def _tier1(games: pd.DataFrame, mv: pd.DataFrame):
+    n_clock_games = int(games["has_clocks"].sum()) if len(games) else 0
+    f = _nan_dict(T1_KEYS)
+    f["t1_n_clock_games"] = n_clock_games
+    if mv.empty or n_clock_games < config.MIN_CLOCK_GAMES:
+        return f
+
+    mv = mv.copy()
+    mv["spent_fr"] = mv["spent"] * 40.0 / mv["base"]
+
+    trivial = (mv["is_only"] == 1) | (mv["is_recapture"] == 1)
+    opening = mv["ply"] <= 12
+    nt = (~trivial) & (mv["ply"] > 16) & (mv["clk_frac"] > 0.15)
+    tt = mv["clk_frac"] < 0.10
+
+    ntd = mv.loc[nt]
+    if len(ntd) >= 100:
+        fr = ntd["spent_fr"].to_numpy(float)
+        f["t1_med_fr_nt"] = float(np.median(fr))
+        if fr.mean() > 1e-9:
+            f["t1_cv_fr_nt"] = float(fr.std() / fr.mean())
+        q75, q50, q25 = np.percentile(fr, [75, 50, 25])
+        if q50 > 1e-9:
+            f["t1_iqr_over_med_nt"] = float((q75 - q25) / q50)
+        s = ntd["spent"].to_numpy(float)
+        f["t1_frac_under1"] = float((s < 1.0).mean())
+        f["t1_frac_1_3"] = float(((s >= 1.0) & (s < 3.0)).mean())
+        f["t1_frac_3_10"] = float(((s >= 3.0) & (s < 10.0)).mean())
+        f["t1_frac_over30"] = float((s >= 30.0).mean())
+        bins = np.histogram(fr, bins=[0, 0.25, 0.5, 1, 2, 4, 8, np.inf])[0].astype(float)
+        p = bins / bins.sum()
+        p = p[p > 0]
+        f["t1_entropy_nt"] = float(-(p * np.log(p)).sum() / np.log(7))
+        f["t1_corr_time_branching"] = _corr(ntd["spent"], ntd["legal_count"], min_n=150)
+
+    trv = mv.loc[trivial & (mv["clk_frac"] > 0.15), "spent"]
+    if len(trv) >= 25:
+        f["t1_trivial_med"] = float(trv.median())
+        f["t1_trivial_p75"] = float(trv.quantile(0.75))
+    op = mv.loc[opening, "spent"]
+    if len(op) >= 40:
+        f["t1_opening_med"] = float(op.median())
+
+    acs = []
+    for _, gmv in mv[mv["ply"] > 10].groupby("game_uid"):
+        x = gmv.sort_values("ply")["spent"].to_numpy(float)
+        if len(x) >= 12 and x.std() > 1e-9:
+            acs.append(float(np.corrcoef(x[:-1], x[1:])[0, 1]))
+    if len(acs) >= 6:
+        f["t1_autocorr"] = float(np.mean(acs))
+
+    med_by_game = mv[nt].groupby("game_uid")["spent_fr"].median()
+    if len(med_by_game) >= 8 and med_by_game.mean() > 1e-9:
+        f["t1_game_med_cv"] = float(med_by_game.std() / med_by_game.mean())
+
+    f["t1_premove_rate"] = float(mv["premove"].mean())
+
+    min_frac = mv.groupby("game_uid")["clk_frac"].min()
+    tt_games = set(min_frac[min_frac < 0.10].index)
+    f["t1_tt_freq"] = float(len(tt_games) / max(n_clock_games, 1))
+    if tt.sum() >= 30:
+        f["t1_tt_med_spent"] = float(mv.loc[tt, "spent"].median())
+    p30 = mv[(mv["ply"] >= 28) & (mv["ply"] <= 32)]["clk_frac"]
+    if len(p30) >= 10:
+        f["t1_clockfrac_ply30"] = float(p30.mean())
+
+    if tt_games:
+        gtt = games[games["game_uid"].isin(tt_games)]
+        gnt = games[(games["has_clocks"] == 1) & ~games["game_uid"].isin(tt_games)]
+        if len(gtt) >= 5 and len(gnt) >= 5:
+            f["t1_score_tt_vs_not"] = float(gtt["score"].mean() - gnt["score"].mean())
+
+    for cls, key in (("blitz", "t1_med_blitz"), ("rapid", "t1_med_rapid")):
+        s = mv.loc[nt & (mv["time_class"] == cls), "spent"]
+        if len(s) >= 80:
+            f[key] = float(s.median())
+    return f
