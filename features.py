@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 import config
 import numpy as np
 import pandas as pd
+import store
 import timeparse
 
 T1_KEYS = [
@@ -53,6 +54,57 @@ def _corr(a, b, min_n=100):
     if m.sum() < min_n or a[m].std() < 1e-9 or b[m].std() < 1e-9:
         return np.nan
     return float(np.corrcoef(a[m], b[m])[0, 1])
+
+
+def collect_player(username: str, fetch: bool = False, refresh_latest: bool = False):
+    u = username.lower()
+    if fetch:
+        store.download_recent_games(u, refresh_latest=refresh_latest)
+    profile = store.get_profile(u, fetch=fetch)
+    stats_obj = store.get_stats(u, fetch=fetch)
+
+    metas, rows_all, seen = [], [], set()
+    for month in store.load_stored_months(u):
+        for g in month.get("games", []):
+            if not store.roughly_usable(g):
+                continue
+            uid = g.get("uuid") or g.get("url")
+            if uid in seen:
+                continue
+            seen.add(uid)
+            parsed = timeparse.parse_game(g, u)
+            if parsed is None:
+                continue
+            meta, rows = parsed
+            metas.append(meta)
+            rows_all.append(rows)
+
+    if not metas:
+        return {}, pd.DataFrame(), pd.DataFrame()
+
+    order = np.argsort([m["end_time"] for m in metas], kind="stable")
+    metas = [metas[i] for i in order]
+    rows_all = [rows_all[i] for i in order]
+
+    last_date = _utc_date(metas[-1]["end_time"])
+    keep = [i for i, m in enumerate(metas) if _utc_date(m["end_time"]) != last_date]
+    if len(keep) >= config.MIN_USABLE_GAMES:
+        metas = [metas[i] for i in keep]
+        rows_all = [rows_all[i] for i in keep]
+
+    metas = metas[-config.MAX_GAMES_PER_PLAYER :]
+    rows_all = rows_all[-config.MAX_GAMES_PER_PLAYER :]
+
+    games_df = pd.DataFrame(metas)
+    moves_df = pd.DataFrame([r for rows in rows_all for r in rows])
+    if not moves_df.empty:
+        clock_uids = set(games_df.loc[games_df["has_clocks"] == 1, "game_uid"])
+        moves_df = moves_df[moves_df["game_uid"].isin(clock_uids)].reset_index(drop=True)
+
+    feats = {"t0_n_usable": len(games_df)}
+    feats.update(_tier0(profile, stats_obj, games_df))
+    feats.update(_tier1(games_df, moves_df))
+    return feats, games_df, moves_df
 
 
 def _pool(stats_obj, key):
