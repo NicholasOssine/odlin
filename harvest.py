@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import random
+import time
 from datetime import date
 
 import chesscom
@@ -108,3 +109,78 @@ def mine_opponents(s):
             s["seed_done"] = list(s["seeds"])
             save_state(s)
             break
+
+
+def check_statuses(s):
+    if len(s["positives"]) >= config.TARGET_POSITIVES:
+        return
+    pool = [u for u in s["opponents"] if u not in s["checked"]]
+    by_band = {}
+    for u in pool:
+        by_band.setdefault(config.band_of(s["opponents"][u]), []).append(u)
+    for lst in by_band.values():
+        RNG.shuffle(lst)
+    order = []
+    while any(by_band.values()):
+        for b in list(by_band):
+            if by_band[b]:
+                order.append(by_band[b].pop())
+    budget = config.MAX_STATUS_CHECKS - len(s["checked"])
+    print(
+        f"stage 3/6: status-checking opponents "
+        f"(budget {budget}, ~{budget * config.REQUEST_INTERVAL_S / 3600:.1f}h at current rate)"
+    )
+    t0 = time.time()
+    for n, u in enumerate(order):
+        if len(s["positives"]) >= config.TARGET_POSITIVES:
+            break
+        if len(s["checked"]) >= config.MAX_STATUS_CHECKS:
+            print("  status-check budget exhausted")
+            break
+        prof = store.get_profile(u)
+        status = (prof or {}).get("status", "gone")
+        s["checked"][u] = status
+        if status == FPV:
+            s["positives"].append(u)
+        elif status in ("basic", "premium"):
+            lo = (prof or {}).get("last_online") or 0
+            if (time.time() - lo) < config.CONTROL_ACTIVE_WITHIN_DAYS * 86400:
+                s["control_cands"][u] = s["opponents"][u]
+        if (n + 1) % 25 == 0:
+            save_state(s)
+            done = len(s["checked"])
+            prev = len(s["positives"]) / max(done, 1)
+            print(
+                f"  checked {done} | positives {len(s['positives'])} "
+                f"({prev:.1%}) | controls avail {len(s['control_cands'])} "
+                f"| {(time.time() - t0) / 60:.0f} min",
+                flush=True,
+            )
+    save_state(s)
+
+
+def pick_controls(s):
+    if s["controls"]:
+        return
+    print("stage 4/6: selecting controls matched to positive rating bands")
+    want = {}
+    for u in s["positives"]:
+        b = config.band_of(s["opponents"].get(u, 0))
+        want[b] = want.get(b, 0) + config.CONTROLS_PER_POSITIVE
+    cands_by_band = {}
+    for u, r in s["control_cands"].items():
+        cands_by_band.setdefault(config.band_of(r), []).append(u)
+    for lst in cands_by_band.values():
+        RNG.shuffle(lst)
+    chosen = []
+    for b, k in want.items():
+        got = cands_by_band.get(b, [])[:k]
+        chosen += got
+        cands_by_band[b] = cands_by_band.get(b, [])[k:]
+    total_want = sum(want.values())
+    leftovers = [u for lst in cands_by_band.values() for u in lst]
+    RNG.shuffle(leftovers)
+    chosen += leftovers[: max(0, total_want - len(chosen))]
+    s["controls"] = sorted(set(chosen))
+    save_state(s)
+    print(f"  {len(s['controls'])} controls for {len(s['positives'])} positives")
