@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import gzip
+import sys
 from datetime import datetime, timezone
 
 import config
@@ -7,6 +9,8 @@ import numpy as np
 import pandas as pd
 import store
 import timeparse
+
+FEATURE_PREFIXES = ("t0_", "t1_", "tr_", "en_")
 
 T1_KEYS = [
     "t1_n_clock_games",
@@ -326,3 +330,48 @@ def _tier1(games: pd.DataFrame, mv: pd.DataFrame):
         if len(s) >= 80:
             f[key] = float(s.median())
     return f
+
+
+def build_dataset():
+    labels_path = config.DATA_DIR / "labels.csv"
+    if not labels_path.exists():
+        sys.exit(f"missing {labels_path} — run harvest.py first (or make_fixtures.py)")
+    labels = pd.read_csv(labels_path)
+    config.FEATURES_DIR.mkdir(parents=True, exist_ok=True)
+
+    players_rows = []
+    moves_path = config.FEATURES_DIR / "moves.csv.gz"
+    games_path = config.FEATURES_DIR / "games.csv.gz"
+    skipped = 0
+    with gzip.open(moves_path, "wt") as fmoves, gzip.open(games_path, "wt") as fgames:
+        wrote_m = wrote_g = False
+        for i, row in labels.iterrows():
+            u = str(row["username"]).lower()
+            feats, games_df, moves_df = collect_player(u, fetch=False)
+            if not feats:
+                skipped += 1
+                continue
+            feats.update({"username": u, "label": int(row["label"]), "source": row.get("source", "")})
+            players_rows.append(feats)
+            if not moves_df.empty:
+                moves_df = moves_df.assign(username=u, label=int(row["label"]))
+                moves_df.to_csv(fmoves, header=not wrote_m, index=False)
+                wrote_m = True
+            if not games_df.empty:
+                games_df = games_df.assign(username=u, label=int(row["label"]))
+                games_df.to_csv(fgames, header=not wrote_g, index=False)
+                wrote_g = True
+            if (i + 1) % 25 == 0:
+                print(f"  features: {i + 1}/{len(labels)} players", flush=True)
+
+    players = pd.DataFrame(players_rows)
+    players.to_csv(config.FEATURES_DIR / "players.csv", index=False)
+    n_pos = int((players["label"] == 1).sum()) if len(players) else 0
+    print(
+        f"features done: {len(players)} players ({n_pos} positives), {skipped} skipped (no usable games/data)"
+    )
+    print(f"wrote {config.FEATURES_DIR}/players.csv, moves.csv.gz, games.csv.gz")
+
+
+if __name__ == "__main__":
+    build_dataset()
