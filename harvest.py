@@ -1,13 +1,16 @@
 from __future__ import annotations
 
+import argparse
 import json
 import random
+import sys
 import time
-from datetime import date
+from datetime import date, datetime, timezone
 
 import chesscom
 import config
 import store
+import timeparse
 
 STATE_PATH = config.DATA_DIR / "state" / "harvest.json"
 FPV = "closed:fair_play_violations"
@@ -184,3 +187,145 @@ def pick_controls(s):
     s["controls"] = sorted(set(chosen))
     save_state(s)
     print(f"  {len(s['controls'])} controls for {len(s['positives'])} positives")
+
+
+def download_players(s):
+    everyone = (
+        [("pos", u) for u in s["positives"]]
+        + [("ctl", u) for u in s["controls"]]
+        + [("titled", u) for u in s["titled_controls"]]
+    )
+    todo = [(k, u) for k, u in everyone if u not in s["downloaded"]]
+    if not todo:
+        return
+    est = len(todo) * 9
+    print(
+        f"stage 5/6: downloading archives for {len(todo)} players "
+        f"(~{est} requests, ~{est * config.REQUEST_INTERVAL_S / 3600:.1f}h)"
+    )
+    for n, (kind, u) in enumerate(todo):
+        store.get_stats(u)
+        _, n_games, note = store.download_recent_games(u)
+        s["avail"][u] = f"{note}:{n_games}"
+        s["downloaded"].append(u)
+        if (n + 1) % 10 == 0 or n == len(todo) - 1:
+            save_state(s)
+            print(f"  downloaded {n + 1}/{len(todo)}", flush=True)
+
+
+def write_labels(s):
+    print("stage 6/6: writing labels.csv + report")
+    rows = []
+    for kind, users, label, source in (
+        ("pos", s["positives"], 1, "opponent_harvest"),
+        ("ctl", s["controls"], 0, "opponent_harvest"),
+        ("titled", s["titled_controls"], 0, "titled"),
+    ):
+        for u in users:
+            note = s["avail"].get(u, "missing:0")
+            n_games = int(note.split(":")[-1] or 0)
+            if n_games > 0:
+                rows.append(f"{u},{label},{source}")
+    out = config.DATA_DIR / "labels.csv"
+    out.write_text("username,label,source\n" + "\n".join(rows) + "\n")
+
+    pos_av = [s["avail"].get(u, "missing:0") for u in s["positives"]]
+    ok = sum(1 for a in pos_av if a.startswith("ok"))
+    none_ = sum(1 for a in pos_av if a.startswith("no_archive_list"))
+    empty = sum(1 for a in pos_av if a.startswith("empty"))
+    n_checked = len(s["checked"])
+    report = [
+        f"harvest report — {datetime.now(timezone.utc).isoformat()}",
+        f"seeds mined:            {len(s['seed_done'])}",
+        f"opponent pool:          {len(s['opponents'])}",
+        f"status checks:          {n_checked}",
+        f"positives (closed:fpv): {len(s['positives'])} "
+        f"({len(s['positives']) / max(n_checked, 1):.2%} of checked)",
+        f"controls selected:      {len(s['controls'])}",
+        f"titled controls:        {len(s['titled_controls'])}",
+        "",
+        "banned-archive availability experiment (positives):",
+        f"  archives served with games: {ok}/{len(pos_av)}",
+        f"  archive list missing/404:   {none_}/{len(pos_av)}",
+        f"  archive list but no games:  {empty}/{len(pos_av)}",
+        "",
+        f"labeled players written:  {len(rows)}  -> {out}",
+        "next: python features.py && python expectations.py && python train.py",
+    ]
+    config.REPORTS_DIR.mkdir(parents=True, exist_ok=True)
+    (config.REPORTS_DIR / "harvest_report.txt").write_text("\n".join(report) + "\n")
+    print("\n".join(report))
+
+
+def probe(username):
+    print(f"probe: {username}")
+    prof = chesscom.profile(username)
+    if not prof:
+        sys.exit("  profile not found — is the username right?")
+    print(f"  status={prof.get('status')} joined={prof.get('joined')} last_online={prof.get('last_online')}")
+    st = chesscom.stats(username) or {}
+    for k in ("chess_blitz", "chess_rapid"):
+        last = (st.get(k) or {}).get("last") or {}
+        print(f"  {k}: rating={last.get('rating')} rd={last.get('rd')}")
+    arts = chesscom.archives(username) or {}
+    months = arts.get("archives", [])
+    print(f"  archive months: {len(months)}")
+    if months:
+        yyyy, mm = store.month_key(months[-1])
+        m = chesscom.month(username, yyyy, mm) or {}
+        games = [g for g in m.get("games", []) if store.roughly_usable(g)]
+        print(f"  latest month: {len(m.get('games', []))} games, {len(games)} usable")
+        if games:
+            parsed = timeparse.parse_game(games[-1], username)
+            if parsed:
+                meta, rows = parsed
+                print(
+                    f"  sample game: clocks={'yes' if meta['has_clocks'] else 'NO'} "
+                    f"({len(rows)} timed own moves, "
+                    f"tc={meta['base']:.0f}+{meta['inc']:.0f})"
+                )
+            else:
+                print("  sample game: could not parse (check PGN format!)")
+    print("probe ok — schema looks as expected" if months else "probe done")
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--probe", metavar="USERNAME")
+    ap.add_argument("--status", action="store_true")
+    ap.add_argument(
+        "--finalize", action="store_true", help="write labels for whatever has been collected so far"
+    )
+    ap.add_argument("--reset", action="store_true")
+    a = ap.parse_args()
+
+    if a.probe:
+        probe(a.probe)
+        return
+    if a.reset and STATE_PATH.exists():
+        STATE_PATH.unlink()
+        print("state cleared")
+    s = load_state()
+    if a.status:
+        print(json.dumps({k: (len(v) if isinstance(v, (list, dict)) else v) for k, v in s.items()}, indent=2))
+        return
+    if config.CONTACT.startswith("EDIT_ME"):
+        sys.exit(
+            "Set your contact email in config.py (CONTACT) first — "
+            "Chess.com asks that scripted clients identify themselves."
+        )
+    if a.finalize:
+        pick_controls(s)
+        download_players(s)
+        write_labels(s)
+        return
+    build_seeds(s)
+    mine_opponents(s)
+    check_statuses(s)
+    pick_controls(s)
+    download_players(s)
+    write_labels(s)
+
+
+if __name__ == "__main__":
+    main()
