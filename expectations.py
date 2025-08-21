@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import sys
+
 import config
 import joblib
 import numpy as np
@@ -84,3 +86,77 @@ def fit(moves: pd.DataFrame):
 
 def load():
     return joblib.load(MODEL_PATH)
+
+
+def add_z(mv: pd.DataFrame, bundle) -> pd.DataFrame:
+    mv = mv.copy()
+    X = mv[EXP_FEATURES].astype(float)
+    pred = bundle["model"].predict(X)
+    resid = np.log1p(mv["spent"].to_numpy(float)) - pred
+    sig = (
+        mv["own_rating"]
+        .map(config.band_of)
+        .map(bundle["sigmas"])
+        .fillna(bundle["global_sigma"])
+        .to_numpy(float)
+    )
+    mv["z"] = resid / np.maximum(sig, 1e-6)
+    return mv
+
+
+def residual_features(mv: pd.DataFrame, bundle) -> dict:
+    out = {k: np.nan for k in TR_KEYS}
+    if mv is None or mv.empty or len(mv) < 150:
+        if mv is not None:
+            out["tr_n_moves"] = float(len(mv))
+        return out
+    mv = add_z(mv, bundle)
+    z = mv["z"].to_numpy(float)
+    out["tr_n_moves"] = float(len(z))
+    out["tr_mean_z"] = float(z.mean())
+    out["tr_mean_abs_z"] = float(np.abs(z).mean())
+    out["tr_std_z"] = float(z.std())
+    out["tr_frac_small"] = float((np.abs(z) < 0.5).mean())
+    out["tr_frac_pos2"] = float((z > 2).mean())
+    out["tr_frac_neg2"] = float((z < -2).mean())
+    trivial = (mv["is_only"] == 1) | (mv["is_recapture"] == 1)
+    if trivial.sum() >= 25:
+        out["tr_slow_trivial"] = float(mv.loc[trivial, "z"].mean())
+    hard = mv["legal_count"] >= 30
+    if hard.sum() >= 30:
+        out["tr_fast_hard"] = float(mv.loc[hard, "z"].mean())
+    nt = (~trivial) & (mv["ply"] > 16)
+    if nt.sum() >= 150:
+        a = mv.loc[nt, "z"].to_numpy(float)
+        b = mv.loc[nt, "legal_count"].to_numpy(float)
+        if a.std() > 1e-9 and b.std() > 1e-9:
+            out["tr_corr_z_branching"] = float(np.corrcoef(a, b)[0, 1])
+    gz = mv.groupby("game_uid")["z"].mean()
+    if len(gz) >= 8:
+        out["tr_game_z_std"] = float(gz.std())
+    return out
+
+
+def main():
+    moves_path = config.FEATURES_DIR / "moves.csv.gz"
+    players_path = config.FEATURES_DIR / "players.csv"
+    if not moves_path.exists() or not players_path.exists():
+        sys.exit("run features.py first")
+    print("loading moves...")
+    moves = pd.read_csv(moves_path)
+    if moves.empty:
+        sys.exit("no move rows — nothing to fit")
+    bundle = fit(moves)
+
+    rows = []
+    for u, mv in moves.groupby("username"):
+        d = residual_features(mv, bundle)
+        d["username"] = u
+        rows.append(d)
+    out = pd.DataFrame(rows)
+    out.to_csv(config.FEATURES_DIR / "timing_resid.csv", index=False)
+    print(f"wrote {config.FEATURES_DIR}/timing_resid.csv ({len(out)} players)")
+
+
+if __name__ == "__main__":
+    main()
