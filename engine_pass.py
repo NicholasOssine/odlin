@@ -3,12 +3,14 @@ from __future__ import annotations
 import io
 import random
 import shutil
+import sys
 
 import chess
 import chess.engine
 import chess.pgn
 import config
 import numpy as np
+import pandas as pd
 import store
 
 ENGINE_DIR = config.FEATURES_DIR / "engine"
@@ -111,3 +113,76 @@ def sample_positions(username: str):
         if cands:
             out += rng.sample(cands, min(config.ENGINE_POSITIONS_PER_GAME, len(cands)))
     return out
+
+
+def analyse_positions(positions, engine):
+    rows = []
+    for pos in positions:
+        board = chess.Board(pos["fen"])
+        try:
+            infos = engine.analyse(
+                board, chess.engine.Limit(nodes=config.ENGINE_NODES), multipv=config.ENGINE_MULTIPV
+            )
+        except chess.engine.EngineError:
+            continue
+        if not isinstance(infos, list):
+            infos = [infos]
+        if not infos or "pv" not in infos[0] or not infos[0]["pv"]:
+            continue
+        top1 = infos[0]["pv"][0].uci()
+        cp1 = _cp(infos[0], board.turn)
+        cp2 = _cp(infos[1], board.turn) if len(infos) > 1 else None
+        if cp1 is None:
+            continue
+        gap = (cp1 - cp2) if cp2 is not None else np.nan
+        match = int(pos["played"] == top1)
+        if match:
+            cpl = 0.0
+        elif (
+            cp2 is not None
+            and len(infos) > 1
+            and infos[1].get("pv")
+            and infos[1]["pv"][0].uci() == pos["played"]
+        ):
+            cpl = max(0.0, cp1 - cp2)
+        else:
+            try:
+                info_p = engine.analyse(
+                    board,
+                    chess.engine.Limit(nodes=config.ENGINE_NODES // 2),
+                    root_moves=[chess.Move.from_uci(pos["played"])],
+                )
+                cpp = _cp(info_p, board.turn)
+                cpl = max(0.0, cp1 - cpp) if cpp is not None else np.nan
+            except Exception:
+                cpl = np.nan
+        r = {k: v for k, v in pos.items() if k != "fen" and k != "played"}
+        r.update({"match": match, "cpl": cpl, "gap": gap})
+        rows.append(r)
+    return rows
+
+
+def run_batch():
+    sf = find_stockfish()
+    if not sf:
+        sys.exit("stockfish not found — install it (e.g. `sudo apt install stockfish`) or set STOCKFISH_PATH")
+    labels = pd.read_csv(config.DATA_DIR / "labels.csv")
+    ENGINE_DIR.mkdir(parents=True, exist_ok=True)
+    todo = [u for u in labels["username"].str.lower() if not (ENGINE_DIR / f"{u}.csv").exists()]
+    lab = dict(zip(labels["username"].str.lower(), labels["label"]))
+    todo.sort(key=lambda u: -lab.get(u, 0))
+    print(
+        f"engine pass: {len(todo)} players to analyse "
+        f"(~{config.ENGINE_POSITIONS_PER_GAME * config.ENGINE_MAX_GAMES} "
+        f"positions each at {config.ENGINE_NODES} nodes)"
+    )
+    engine = chess.engine.SimpleEngine.popen_uci(sf)
+    engine.configure({"Threads": 1, "Hash": 128})
+    try:
+        for n, u in enumerate(todo):
+            positions = sample_positions(u)
+            rows = analyse_positions(positions, engine)
+            pd.DataFrame(rows or [{}]).to_csv(ENGINE_DIR / f"{u}.csv", index=False)
+            print(f"  [{n + 1}/{len(todo)}] {u}: {len(rows)} positions", flush=True)
+    finally:
+        engine.quit()
