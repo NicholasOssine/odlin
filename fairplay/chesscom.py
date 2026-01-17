@@ -1,0 +1,123 @@
+from __future__ import annotations
+
+import hashlib
+import os
+import re
+import threading
+import time
+from pathlib import Path
+from urllib.parse import urlparse
+
+import httpx
+
+from .storage import DATA, process_lock, read_json, write_json
+
+NETWORK_LOCK = threading.Lock()
+BASE = "https://api.chess.com/pub"
+
+
+class SourceError(Exception):
+    def __init__(self, message, code="upstream_unavailable"):
+        super().__init__(message)
+        self.code = code
+
+
+def normalize_username(value: str) -> str:
+    value = value.strip()
+    if "://" in value:
+        parsed = urlparse(value)
+        if parsed.scheme != "https" or parsed.netloc.lower() not in {"www.chess.com", "chess.com"}:
+            raise ValueError("Use a Chess.com username or HTTPS member profile URL.")
+        match = re.fullmatch(r"/member/([a-zA-Z0-9_-]{2,50})/?", parsed.path)
+        if not match:
+            raise ValueError("Use a Chess.com member profile URL.")
+        value = match.group(1)
+    if not re.fullmatch(r"[a-zA-Z0-9_-]{2,50}", value):
+        raise ValueError("Usernames must contain 2–50 letters, numbers, hyphens or underscores.")
+    return value.lower()
+
+
+class ChessCom:
+    def __init__(self, data_dir: Path = DATA, transport=None):
+        self.data_dir = data_dir
+        self.transport = transport
+        self.observations = []
+
+    def get(self, path: str, ttl=86400, refresh=False):
+        if not re.fullmatch(r"/[a-zA-Z0-9_/-]+", path) or ".." in path:
+            raise ValueError("Invalid public API path")
+        key = hashlib.sha256(path.encode()).hexdigest()
+        cache = self.data_dir / "cache" / f"{key}.json"
+        with NETWORK_LOCK, process_lock(self.data_dir / "network.lock"):
+            cached = read_json(cache)
+            now = time.time()
+            if cached and not refresh and now - cached["fetched_at"] < ttl:
+                self.observations.append({"path": path, "fetched_at": cached["fetched_at"], "cached": True})
+                return cached["body"]
+            schedule = read_json(self.data_dir / "network-state.json", {})
+            if schedule.get("cooldown_until", 0) > now:
+                raise SourceError(
+                    "Chess.com requested a pause. Try again after the cooldown.", "rate_limited"
+                )
+            time.sleep(max(0, schedule.get("last_request", 0) + 0.4 - now))
+            headers = {
+                "User-Agent": os.environ.get(
+                    "FAIRPLAY_USER_AGENT", "FairplayLab/0.1 (local public-history research)"
+                )
+            }
+            if cached:
+                if cached.get("etag"):
+                    headers["If-None-Match"] = cached["etag"]
+                if cached.get("last_modified"):
+                    headers["If-Modified-Since"] = cached["last_modified"]
+            try:
+                with httpx.Client(timeout=20, follow_redirects=False, transport=self.transport) as client:
+                    with client.stream("GET", BASE + path, headers=headers) as response:
+                        if response.status_code == 429:
+                            delay = (
+                                max(60, int(response.headers.get("Retry-After", "60")))
+                                if response.headers.get("Retry-After", "60").isdigit()
+                                else 60
+                            )
+                            write_json(
+                                self.data_dir / "network-state.json", {"cooldown_until": time.time() + delay}
+                            )
+                            raise SourceError(
+                                "Chess.com rate limited this request. Collection is resumable.",
+                                "rate_limited",
+                            )
+                        if response.status_code in {404, 410}:
+                            raise SourceError("This public account or archive is unavailable.", "not_found")
+                        if response.status_code == 304 and cached:
+                            record = dict(cached, fetched_at=time.time())
+                        else:
+                            if response.status_code != 200:
+                                raise SourceError(f"Chess.com returned HTTP {response.status_code}.")
+                            size, chunks = 0, []
+                            for chunk in response.iter_bytes():
+                                size += len(chunk)
+                                if size > 25_000_000:
+                                    raise SourceError(
+                                        "Archive exceeds the 25 MB local request budget.", "budget_exceeded"
+                                    )
+                                chunks.append(chunk)
+                            import json
+
+                            body = json.loads(b"".join(chunks))
+                            record = {
+                                "path": path,
+                                "fetched_at": time.time(),
+                                "etag": response.headers.get("etag"),
+                                "last_modified": response.headers.get("last-modified"),
+                                "body": body,
+                            }
+            except (httpx.HTTPError, ValueError) as exc:
+                raise SourceError("Unable to read Chess.com's public data. Try again later.") from exc
+            finally:
+                state = read_json(self.data_dir / "network-state.json", {})
+                state["last_request"] = time.time()
+                write_json(self.data_dir / "network-state.json", state)
+            write_json(cache, record)
+            write_json(self.data_dir / "observations" / key / f"{time.time_ns()}.json", record)
+            self.observations.append({"path": path, "fetched_at": record["fetched_at"], "cached": False})
+            return record["body"]
