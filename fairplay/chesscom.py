@@ -5,6 +5,7 @@ import os
 import re
 import threading
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -121,3 +122,30 @@ class ChessCom:
             write_json(self.data_dir / "observations" / key / f"{time.time_ns()}.json", record)
             self.observations.append({"path": path, "fetched_at": record["fetched_at"], "cached": False})
             return record["body"]
+
+    def history(self, username: str, months=3, archive_months=None, refresh=False):
+        username = normalize_username(username)
+        profile = self.get(f"/player/{username}", refresh=refresh)
+        canonical = normalize_username(profile.get("username", username))
+        archive_data = self.get(f"/player/{canonical}/games/archives")
+        available = []
+        for url in archive_data.get("archives", []):
+            parsed = urlparse(url)
+            expected = re.fullmatch(r"/pub/player/([a-zA-Z0-9_-]+)/games/(\d{4})/(\d{2})", parsed.path)
+            if parsed.netloc == "api.chess.com" and expected and expected[1].lower() == canonical:
+                available.append((f"{expected[2]}/{expected[3]}", parsed.path.removeprefix("/pub")))
+        selected = [
+            entry
+            for entry in sorted(available, reverse=True)
+            if archive_months is None or entry[0] in archive_months
+        ][:months]
+        games = []
+        for month, path in selected:
+            current = datetime.now(timezone.utc).strftime("%Y/%m")
+            games.extend(self.get(path, ttl=3600 if month == current else 7 * 86400).get("games", []))
+        return {
+            "profile": profile,
+            "games": games,
+            "observations": self.observations.copy(),
+            "archives_requested": len(selected),
+        }
