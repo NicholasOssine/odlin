@@ -8,6 +8,56 @@ import chess.pgn
 import numpy as np
 
 FEATURE_VERSION = "quick-clock-v1"
+CONTEXT = [
+    "ply",
+    "branching",
+    "capture",
+    "check",
+    "clock_fraction",
+    "base",
+    "increment",
+    "material",
+    "rating",
+]
+BASE_FEATURES = [
+    "account_age_log",
+    "rating",
+    "rating_gain",
+    "rating_slope",
+    "rating_volatility",
+    "result_residual",
+    "win_rate",
+    "longest_win_streak",
+    "games_per_day",
+    "active_day_fraction",
+    "opponent_repeat_share",
+    "median_seconds",
+    "time_iqr_ratio",
+    "log_time_mad",
+    "time_entropy",
+    "band_5_8_share",
+    "near_zero_share",
+    "scramble_share",
+    "forced_median",
+    "recapture_median",
+    "time_branch_correlation",
+    "time_autocorrelation",
+    "game_median_spread",
+]
+RESIDUAL_FEATURES = [
+    "residual_mean",
+    "residual_abs_mean",
+    "residual_std",
+    "residual_q10",
+    "residual_q90",
+    "residual_tail_share",
+    "residual_game_spread",
+    "residual_top3_games",
+]
+FEATURES = BASE_FEATURES + RESIDUAL_FEATURES
+GROUPS = {
+    name: ("Account & results" if i < 11 else "Move timing") for i, name in enumerate(BASE_FEATURES)
+} | {name: "Context-adjusted timing" for name in RESIDUAL_FEATURES}
 
 
 def finite(value):
