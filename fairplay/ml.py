@@ -1,11 +1,15 @@
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
 import lightgbm as lgb
 import numpy as np
+from sklearn.impute import SimpleImputer
+from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import average_precision_score, roc_auc_score
 from sklearn.model_selection import train_test_split
+from sklearn.preprocessing import StandardScaler
 
 from .features import CONTEXT, FEATURE_VERSION, FEATURES, RESIDUAL_FEATURES, score_eligibility
 
@@ -204,4 +208,40 @@ def train(snaps, output: Path, pool="rapid", temporal=None):
     rows = {"train": train_rows, **{k: v for k, v in parts.items() if k != "train"}, "titled": titled}
     xs = {k: matrix([residual_features(s, norm_booster, scale) for s in v]) for k, v in rows.items() if v}
     ys = {k: np.array([label(s) for s in v]) for k, v in rows.items()}
-    return rows, xs, ys
+    imputer = SimpleImputer(strategy="constant", fill_value=0, keep_empty_features=True)
+    scaler = StandardScaler()
+    x_train = scaler.fit_transform(imputer.fit_transform(xs["train"]))
+    logistic = LogisticRegression(C=0.2, class_weight="balanced", max_iter=500, random_state=42)
+    fit_start = time.perf_counter()
+    logistic.fit(x_train, ys["train"])
+    logistic_seconds = time.perf_counter() - fit_start
+    fit_start = time.perf_counter()
+    boost = lgb.LGBMClassifier(
+        n_estimators=150,
+        num_leaves=7,
+        max_depth=3,
+        min_child_samples=20,
+        reg_lambda=5,
+        class_weight="balanced",
+        n_jobs=2,
+        verbosity=-1,
+        random_state=42,
+    )
+    boost.fit(
+        xs["train"],
+        ys["train"],
+        eval_set=[(xs["validation"], ys["validation"])],
+        callbacks=[lgb.early_stopping(15, verbose=False)],
+    )
+    boost_seconds = time.perf_counter() - fit_start
+    predictions = {
+        "logistic": {
+            k: logistic.decision_function(scaler.transform(imputer.transform(x))) for k, x in xs.items()
+        },
+        "lightgbm": {k: boost.booster_.predict(x, raw_score=True, num_threads=2) for k, x in xs.items()},
+    }
+    winner = max(
+        predictions, key=lambda k: average_precision_score(ys["validation"], predictions[k]["validation"])
+    )
+    pred = predictions[winner]
+    return winner, pred
