@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+import math
 from datetime import datetime, timezone
 
 import chess
@@ -189,3 +190,136 @@ def parse_game(raw, username):
         "invalid_clocks": invalid,
         "median_seconds": median([m["seconds"] for m in moves if m["eligible"]]),
     }
+
+
+def snapshot(history, pool="rapid", cutoff=None, max_games=50):
+    profile = history["profile"]
+    username = profile["username"].lower()
+    raw_games = history["games"]
+    now = datetime.now(timezone.utc).timestamp()
+    cutoff = min(float(cutoff or now), now)
+    candidates = [
+        g
+        for g in raw_games
+        if g.get("time_class") == pool
+        and g.get("rules") == "chess"
+        and g.get("rated")
+        and 0 < g.get("end_time", 0) < cutoff
+    ]
+    if candidates:
+        last = max(g["end_time"] for g in candidates)
+        cutoff = min(cutoff, math.floor(last / 86400) * 86400)
+    seen, parsed, excluded = set(), [], 0
+    for raw in sorted(candidates, key=lambda g: g["end_time"], reverse=True):
+        identity = raw.get("uuid") or raw.get("url")
+        if not identity or identity in seen or not cutoff - 90 * 86400 <= raw["end_time"] < cutoff:
+            continue
+        seen.add(identity)
+        try:
+            game = parse_game(raw, username)
+        except (ValueError, TypeError, KeyError, OverflowError):
+            game = None
+        if game:
+            parsed.append(game)
+        else:
+            excluded += 1
+        if len(parsed) >= max_games:
+            break
+    games = list(reversed(parsed))
+    features = {name: None for name in FEATURES}
+    joined = profile.get("joined")
+    features["account_age_log"] = math.log1p(max(0, (cutoff - joined) / 86400)) if joined else None
+    all_moves = [m for g in games for m in g["moves"]]
+    eligible = [m for m in all_moves if m["eligible"]]
+    times = np.array([m["seconds"] for m in eligible])
+    if games:
+        ratings = np.array([g["rating"] for g in games])
+        day_span = max(1, (games[-1]["ended_at"] - games[0]["ended_at"]) / 86400 + 1)
+        streak = best = 0
+        for g in games:
+            streak = streak + 1 if g["score"] == 1 else 0
+            best = max(streak, best)
+        features.update(
+            rating=float(ratings[-1]),
+            rating_gain=float(ratings[-1] - ratings[0]),
+            rating_slope=finite(np.polyfit(np.arange(len(games)), ratings, 1)[0]) if len(games) > 1 else None,
+            rating_volatility=finite(np.std(np.diff(ratings))) if len(games) > 1 else None,
+            result_residual=mean([g["score"] - g["expected_score"] for g in games]),
+            win_rate=mean([g["score"] == 1 for g in games]),
+            longest_win_streak=best,
+            games_per_day=len(games) / day_span,
+            active_day_fraction=len({int(g["ended_at"] // 86400) for g in games}) / day_span,
+            opponent_repeat_share=1 - len({g["opponent"].lower() for g in games}) / len(games),
+        )
+    if len(times):
+        counts, _ = np.histogram(times, bins=[0, 1, 2, 4, 8, 16, 32, 64, np.inf])
+        probabilities = counts[counts > 0] / len(times)
+        logs = np.log1p(times)
+        features.update(
+            median_seconds=median(times),
+            time_iqr_ratio=finite(
+                (np.percentile(times, 75) - np.percentile(times, 25)) / max(1, np.median(times))
+            ),
+            log_time_mad=median(abs(logs - np.median(logs))),
+            time_entropy=finite(-np.sum(probabilities * np.log2(probabilities))),
+            band_5_8_share=mean((times >= 5) & (times <= 8)),
+            time_branch_correlation=corr(logs, [m["branching"] for m in eligible]),
+        )
+    if all_moves:
+        features.update(
+            near_zero_share=mean([m["seconds"] <= 1 for m in all_moves]),
+            scramble_share=mean([m["clock_fraction"] <= 0.1 for m in all_moves]),
+            forced_median=median([m["seconds"] for m in all_moves if m["forced"]]),
+            recapture_median=median([m["seconds"] for m in all_moves if m["recapture"]]),
+        )
+    ac = []
+    for g in games:
+        ts = [math.log1p(m["seconds"]) for m in g["moves"] if m["eligible"]]
+        c = corr(ts[:-1], ts[1:])
+        if c is not None:
+            ac.append(c)
+    features["time_autocorrelation"] = mean(ac)
+    medians = [g["median_seconds"] for g in games if g["median_seconds"] is not None]
+    features["game_median_spread"] = finite(np.std(medians)) if medians else None
+    total = sum(g["total_moves"] for g in games)
+    return {
+        "username": username,
+        "account_id": str(profile.get("player_id", username)),
+        "platform": "chess.com",
+        "pool": pool,
+        "feature_version": FEATURE_VERSION,
+        "feature_cutoff_at": cutoff,
+        "source_observed_at": min([o["fetched_at"] for o in history.get("observations", [])], default=now),
+        "status_observed_at": history.get("observations", [{}])[0].get("fetched_at", now)
+        if history.get("observations")
+        else now,
+        "source_status": profile.get("status", "unknown"),
+        "title": profile.get("title"),
+        "features": features,
+        "games": games,
+        "coverage": {
+            "games": len(games),
+            "clock_games": sum(bool(g["moves"]) for g in games),
+            "valid_clock_moves": len(all_moves),
+            "eligible_clock_moves": len(eligible),
+            "clock_fraction": len(all_moves) / total if total else 0,
+            "excluded_games": excluded,
+            "invalid_clocks": sum(g["invalid_clocks"] for g in games),
+        },
+        "limitations": [
+            "Last observed active UTC day excluded; up to 50 games from the preceding 90 days.",
+            "First 16 plies are excluded from timing norms; this is a phase heuristic, not an opening-book lookup.",
+            "Public enforcement labels do not establish engine assistance.",
+            "No engine analysis. Clock intervals are estimates, not direct thinking-time measurements.",
+        ],
+    }
+
+
+def score_eligibility(snap):
+    c = snap["coverage"]
+    return (
+        c["games"] >= 15
+        and c["clock_games"] >= 15
+        and c["eligible_clock_moves"] >= 200
+        and c["clock_fraction"] >= 0.7
+    )
