@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 import numpy as np
 from sklearn.metrics import average_precision_score, roc_auc_score
 from sklearn.model_selection import train_test_split
 
-from .features import CONTEXT, FEATURES, RESIDUAL_FEATURES
+from .features import CONTEXT, FEATURE_VERSION, FEATURES, RESIDUAL_FEATURES, score_eligibility
 
 MIN_REFERENCE = 100
 
@@ -134,4 +136,51 @@ def partition(snaps, seed=42, temporal=None):
         raise ValueError(
             f"{len(shared)} games cross account partitions. Remove overlapping account examples and rebuild the dataset."
         )
+    return parts
+
+
+def train(snaps, output: Path, pool="rapid", temporal=None):
+    eligible = [
+        s
+        for s in snaps
+        if s["pool"] == pool
+        and s.get("feature_version") == FEATURE_VERSION
+        and label(s) is not None
+        and score_eligibility(s)
+    ]
+    titled = [s for s in eligible if s.get("title")]
+    eligible = [s for s in eligible if not s.get("title")]
+    if sum(label(s) == 1 for s in eligible) < 30 or sum(label(s) == 0 for s in eligible) < 200:
+        raise ValueError(
+            "Need at least 30 eligible positive-proxy accounts and 200 unmarked controls (excluding titled accounts). These are engineering minima, not a quality guarantee."
+        )
+    if any(s.get("synthetic") for s in eligible):
+        raise ValueError("Synthetic data cannot produce a real-account scoring artifact.")
+    parts = partition(eligible, temporal=temporal)
+    for key, rows in parts.items():
+        if len({label(s) for s in rows}) != 2:
+            raise ValueError(
+                f"{key} requires both label classes; adjust cohort collection or temporal boundaries."
+            )
+    controls = [s for s in parts["train"] if label(s) == 0]
+    norm_rows, classifier_controls = train_test_split(controls, train_size=0.3, random_state=42)
+    norm_fit, norm_cal = train_test_split(norm_rows, test_size=0.25, random_state=42)
+    train_rows = classifier_controls + [s for s in parts["train"] if label(s) == 1]
+    game_owners = {}
+    for cohort, accounts in {
+        "norm_fit": norm_fit,
+        "norm_scale": norm_cal,
+        "train": train_rows,
+        "validation": parts["validation"],
+        "reference": parts["reference"],
+        "test": parts["test"],
+        "titled": titled,
+    }.items():
+        for account in accounts:
+            for game in account["games"]:
+                if game["id"] in game_owners and game_owners[game["id"]] != cohort:
+                    raise ValueError(
+                        "Shared games cross timing-norm, classifier, or titled cohorts. Remove overlapping account examples before training."
+                    )
+                game_owners[game["id"]] = cohort
     return parts
