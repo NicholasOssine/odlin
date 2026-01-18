@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import numpy as np
+from sklearn.metrics import average_precision_score, roc_auc_score
+from sklearn.model_selection import train_test_split
 
 from .features import CONTEXT, FEATURES, RESIDUAL_FEATURES
 
@@ -69,3 +71,67 @@ def matrix(features):
         [[row.get(k) if row.get(k) is not None else np.nan for k in FEATURES] for row in features],
         dtype=float,
     )
+
+
+def summary_metrics(y, margins, thresholds=None):
+    y, margins = np.array(y), np.array(margins)
+    result = {"accounts": len(y), "positive_proxies": int(y.sum()), "unmarked_controls": int((y == 0).sum())}
+    if len(set(y)) == 2:
+        result.update(
+            pr_auc=float(average_precision_score(y, margins)), roc_auc=float(roc_auc_score(y, margins))
+        )
+        rng, samples = np.random.default_rng(42), []
+        for _ in range(200):
+            ix = rng.integers(0, len(y), len(y))
+            if len(set(y[ix])) == 2:
+                samples.append(roc_auc_score(y[ix], margins[ix]))
+        result["roc_auc_bootstrap_95"] = np.quantile(samples, [0.025, 0.975]).tolist()
+    if thresholds:
+        result["operating_points"] = {}
+        for target, threshold in thresholds.items():
+            flagged = margins > threshold
+            result["operating_points"][target] = {
+                "threshold": threshold,
+                "recall": float(np.mean(flagged[y == 1])) if np.any(y == 1) else None,
+                "unmarked_flag_rate": float(np.mean(flagged[y == 0])) if np.any(y == 0) else None,
+            }
+    return result
+
+
+def partition(snaps, seed=42, temporal=None):
+    ids = [s["account_id"] for s in snaps]
+    if len(ids) != len(set(ids)):
+        raise ValueError(
+            "Use one snapshot per account and pool. Duplicate account identities would leak across splits."
+        )
+    if temporal:
+        a, b, c = temporal
+        parts = {"train": [], "validation": [], "reference": [], "test": []}
+        for s in snaps:
+            t = s["feature_cutoff_at"]
+            key = "train" if t < a else "validation" if t < b else "reference" if t < c else "test"
+            parts[key].append(s)
+    else:
+        train, rest = train_test_split(
+            snaps, train_size=0.5, stratify=[label(s) for s in snaps], random_state=seed
+        )
+        validation, rest = train_test_split(
+            rest, train_size=0.3, stratify=[label(s) for s in rest], random_state=seed
+        )
+        reference, test = train_test_split(
+            rest, train_size=3 / 7, stratify=[label(s) for s in rest], random_state=seed
+        )
+        parts = dict(train=train, validation=validation, reference=reference, test=test)
+    owners, shared = {}, set()
+    for name, rows in parts.items():
+        for row in rows:
+            for game in row["games"]:
+                gid = game["id"]
+                if gid in owners and owners[gid] != name:
+                    shared.add(gid)
+                owners[gid] = name
+    if shared:
+        raise ValueError(
+            f"{len(shared)} games cross account partitions. Remove overlapping account examples and rebuild the dataset."
+        )
+    return parts
