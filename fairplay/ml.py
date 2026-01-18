@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import lightgbm as lgb
 import numpy as np
 from sklearn.metrics import average_precision_score, roc_auc_score
 from sklearn.model_selection import train_test_split
@@ -183,4 +184,24 @@ def train(snaps, output: Path, pool="rapid", temporal=None):
                         "Shared games cross timing-norm, classifier, or titled cohorts. Remove overlapping account examples before training."
                     )
                 game_owners[game["id"]] = cohort
-    return parts
+    fit_moves, cal_moves = moves_for(norm_fit), moves_for(norm_cal)
+    if min(len(fit_moves), len(cal_moves)) < 100:
+        raise ValueError("Insufficient independent control moves for timing normalization.")
+    norm = lgb.LGBMRegressor(
+        n_estimators=70, num_leaves=7, min_child_samples=40, n_jobs=2, verbosity=-1, random_state=42
+    )
+    norm.fit(context_matrix(fit_moves), np.log1p([m["seconds"] for m in fit_moves]))
+    norm_booster = norm.booster_
+    scale = max(
+        0.15,
+        float(
+            np.std(
+                np.log1p([m["seconds"] for m in cal_moves])
+                - norm_booster.predict(context_matrix(cal_moves), num_threads=2)
+            )
+        ),
+    )
+    rows = {"train": train_rows, **{k: v for k, v in parts.items() if k != "train"}, "titled": titled}
+    xs = {k: matrix([residual_features(s, norm_booster, scale) for s in v]) for k, v in rows.items() if v}
+    ys = {k: np.array([label(s) for s in v]) for k, v in rows.items()}
+    return rows, xs, ys
