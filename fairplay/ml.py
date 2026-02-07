@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import json
 import time
 from pathlib import Path
 
@@ -12,6 +14,7 @@ from sklearn.model_selection import train_test_split
 from sklearn.preprocessing import StandardScaler
 
 from .features import CONTEXT, FEATURE_VERSION, FEATURES, RESIDUAL_FEATURES, score_eligibility
+from .storage import write_json
 
 MIN_REFERENCE = 100
 
@@ -145,6 +148,7 @@ def partition(snaps, seed=42, temporal=None):
 
 
 def train(snaps, output: Path, pool="rapid", temporal=None):
+    started = time.perf_counter()
     eligible = [
         s
         for s in snaps
@@ -244,4 +248,86 @@ def train(snaps, output: Path, pool="rapid", temporal=None):
         predictions, key=lambda k: average_precision_score(ys["validation"], predictions[k]["validation"])
     )
     pred = predictions[winner]
-    return winner, pred
+    reference = {}
+    for s, margin in zip(rows["reference"], pred["reference"]):
+        if label(s) == 0:
+            reference.setdefault(str(band(s["features"]["rating"])), []).append(float(margin))
+    ref_controls = pred["reference"][ys["reference"] == 0]
+    thresholds = {
+        str(rate): float(np.quantile(ref_controls, 1 - rate, method="higher")) for rate in [0.01, 0.02, 0.05]
+    }
+    per_band = {}
+    for rating_band in sorted({band(s["features"]["rating"]) for s in rows["test"]}):
+        ix = np.array([band(s["features"]["rating"]) == rating_band for s in rows["test"]])
+        per_band[str(rating_band)] = summary_metrics(ys["test"][ix], pred["test"][ix], thresholds)
+    ablations = {}
+    for name, columns in {
+        "account_results_only": list(range(11)),
+        "raw_timing_only": list(range(11, 23)),
+        "no_timing_residuals": list(range(23)),
+    }.items():
+        candidate = LogisticRegression(C=0.2, class_weight="balanced", max_iter=500)
+        candidate.fit(x_train[:, columns], ys["train"])
+        p = candidate.decision_function(scaler.transform(imputer.transform(xs["test"]))[:, columns])
+        ablations[name] = summary_metrics(ys["test"], p)
+    output.mkdir(parents=True, exist_ok=False)
+    norm_booster.save_model(str(output / "norm.txt"))
+    if winner == "lightgbm":
+        boost.booster_.save_model(str(output / "classifier.txt"))
+    else:
+        write_json(
+            output / "logistic.json",
+            {
+                "mean": scaler.mean_.tolist(),
+                "scale": scaler.scale_.tolist(),
+                "coef": logistic.coef_[0].tolist(),
+                "intercept": float(logistic.intercept_[0]),
+            },
+        )
+    manifest = {k: [s["account_id"] for s in v] for k, v in rows.items()}
+    manifest["norm_fit"], manifest["norm_scale"] = (
+        [s["account_id"] for s in norm_fit],
+        [s["account_id"] for s in norm_cal],
+    )
+    write_json(output / "splits.json", manifest)
+    data_hash = hashlib.sha256(json.dumps(snaps, sort_keys=True).encode()).hexdigest()
+    card = {
+        "version": output.name,
+        "feature_version": FEATURE_VERSION,
+        "pool": pool,
+        "classifier": winner,
+        "norm_scale": scale,
+        "reference": reference,
+        "minimum_reference": MIN_REFERENCE,
+        "training_accounts": manifest["train"]
+        + manifest["norm_fit"]
+        + manifest["norm_scale"]
+        + manifest["validation"]
+        + manifest["reference"]
+        + manifest["test"]
+        + manifest["titled"],
+        "created_at": time.time(),
+        "label_basis": "Chess.com public fair-play closure vs unmarked controls",
+        "score_semantics": "held_out_unmarked_reference_percentile",
+        "synthetic": False,
+        "validation": {k: summary_metrics(ys["validation"], v["validation"]) for k, v in predictions.items()},
+        "test": summary_metrics(ys["test"], pred["test"], thresholds),
+        "test_by_rating_band": per_band,
+        "ablations_on_test": ablations,
+        "titled_stress_test": summary_metrics(ys["titled"], pred["titled"], thresholds) if titled else None,
+        "timing_seconds": {
+            "logistic_fit": logistic_seconds,
+            "boosted_fit": boost_seconds,
+            "complete_from_snapshots": time.perf_counter() - started,
+        },
+        "dataset_sha256": data_hash,
+        "split_method": "temporal" if temporal else "stratified_account_retrospective",
+        "limitations": [
+            "Unmarked controls are not verified clean; observed flag rates are not true false-positive rates.",
+            "Independent reference bands below 100 accounts abstain; extreme tails need much larger samples.",
+            "This artifact is a research candidate, not validated for public accusations or in-game alerts.",
+            "Timing residuals use a global held-out residual scale; conditional variance refinement is future work.",
+        ],
+    }
+    write_json(output / "model-card.json", card)
+    return card
