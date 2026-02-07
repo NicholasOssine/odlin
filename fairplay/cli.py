@@ -9,9 +9,9 @@ from pathlib import Path
 
 from .chesscom import ChessCom, SourceError, normalize_username
 from .features import snapshot
-from .ml import active_scorer, band, label
+from .ml import Scorer, active_scorer, band, label, train
 from .reports import build_report
-from .storage import DATA, read_json, write_json
+from .storage import ARTIFACTS, DATA, read_json, write_json
 
 
 def months_back(offset, count=2):
@@ -152,6 +152,22 @@ def main():
     collection.add_argument("--months-ago", type=int, choices=range(0, 15), default=0)
     collection.add_argument("--refresh", action="store_true")
     collection.add_argument("--output", type=Path, default=DATA / "snapshots")
+    fitting = sub.add_parser(
+        "train", help="Fit independent timing norm and classifier; write inactive research artifact"
+    )
+    fitting.add_argument("--dataset", type=Path, default=DATA / "snapshots")
+    fitting.add_argument("--pool", choices=["rapid", "blitz"], default="rapid")
+    fitting.add_argument("--version", default=datetime.now(timezone.utc).strftime("research-%Y%m%d-%H%M%S"))
+    fitting.add_argument(
+        "--temporal-boundaries",
+        nargs=3,
+        metavar=("TRAIN_END", "VALIDATION_END", "REFERENCE_END"),
+        help="ISO dates; otherwise uses explicitly retrospective account splits",
+    )
+    activate = sub.add_parser(
+        "activate", help="Opt into a locally trained research model after reviewing its model card"
+    )
+    activate.add_argument("version")
     recheck = sub.add_parser(
         "recheck", help="Refresh statuses for a known username cohort; preserve dated observations"
     )
@@ -186,6 +202,39 @@ def main():
                     ),
                     flush=True,
                 )
+        elif args.command == "train":
+            output = (ARTIFACTS / args.version).resolve()
+            if output.parent != ARTIFACTS.resolve():
+                raise ValueError("Version must be a simple directory name")
+            rows = [
+                read_json(p)
+                for p in sorted(args.dataset.glob("*.json"))
+                if not p.name.endswith(".error.json")
+            ]
+            temporal = (
+                [
+                    datetime.fromisoformat(v).replace(tzinfo=timezone.utc).timestamp()
+                    for v in args.temporal_boundaries
+                ]
+                if args.temporal_boundaries
+                else None
+            )
+            if temporal and not temporal[0] < temporal[1] < temporal[2]:
+                raise ValueError("Temporal boundaries must be increasing")
+            card = train(rows, output, args.pool, temporal)
+            print(
+                json.dumps(
+                    {k: card[k] for k in ["version", "classifier", "test", "timing_seconds", "limitations"]},
+                    indent=2,
+                )
+            )
+        elif args.command == "activate":
+            directory = (ARTIFACTS / args.version).resolve()
+            if directory.parent != ARTIFACTS.resolve():
+                raise ValueError("Invalid model version")
+            scorer = Scorer(directory)
+            write_json(ARTIFACTS / f"active-{scorer.card['pool']}.json", {"version": args.version})
+            print("Activated for local research. This does not establish public-release validation.")
     except (ValueError, SourceError, FileNotFoundError, TimeoutError, FileExistsError) as exc:
         print(str(exc), file=sys.stderr)
         return 1
