@@ -13,8 +13,8 @@ from sklearn.metrics import average_precision_score, roc_auc_score
 from sklearn.model_selection import train_test_split
 from sklearn.preprocessing import StandardScaler
 
-from .features import CONTEXT, FEATURE_VERSION, FEATURES, RESIDUAL_FEATURES, score_eligibility
-from .storage import write_json
+from .features import CONTEXT, FEATURE_VERSION, FEATURES, GROUPS, RESIDUAL_FEATURES, score_eligibility
+from .storage import ARTIFACTS, read_json, write_json
 
 MIN_REFERENCE = 100
 
@@ -331,3 +331,77 @@ def train(snaps, output: Path, pool="rapid", temporal=None):
     }
     write_json(output / "model-card.json", card)
     return card
+
+
+class Scorer:
+    def __init__(self, directory: Path):
+        self.card = read_json(directory / "model-card.json")
+        if not self.card or self.card.get("synthetic") or self.card["feature_version"] != FEATURE_VERSION:
+            raise ValueError("Invalid or incompatible scoring artifact")
+        self.norm = lgb.Booster(model_file=str(directory / "norm.txt"))
+        self.boost = (
+            lgb.Booster(model_file=str(directory / "classifier.txt"))
+            if self.card["classifier"] == "lightgbm"
+            else None
+        )
+        self.logistic = read_json(directory / "logistic.json") if not self.boost else None
+
+    def score(self, snap):
+        result = {
+            "score": None,
+            "state": "insufficient_data",
+            "model_version": self.card["version"],
+            "reference_count": 0,
+            "contributions": [],
+            "groups": [],
+        }
+        if not score_eligibility(snap):
+            return result
+        if snap["pool"] != self.card["pool"]:
+            return dict(result, state="unsupported_pool")
+        if snap["account_id"] in self.card["training_accounts"]:
+            return dict(result, state="research_cohort_account")
+        rating_band = band(snap["features"]["rating"])
+        reference = self.card["reference"].get(str(rating_band), [])
+        result.update(rating_band=[rating_band, rating_band + 399], reference_count=len(reference))
+        if len(reference) < self.card["minimum_reference"]:
+            return dict(result, state="insufficient_reference")
+        row = residual_features(snap, self.norm, self.card["norm_scale"])
+        x = matrix([row])
+        if self.boost:
+            contributions = self.boost.predict(x, pred_contrib=True, num_threads=2)[0]
+            margin = float(sum(contributions))
+        else:
+            m = self.logistic
+            normalized = (np.nan_to_num(x[0]) - m["mean"]) / m["scale"]
+            contributions = np.r_[normalized * m["coef"], m["intercept"]]
+            margin = float(sum(contributions))
+        groups = {}
+        for name, contribution in zip(FEATURES, contributions[:-1]):
+            groups[GROUPS[name]] = groups.get(GROUPS[name], 0) + float(contribution)
+        result.update(
+            score=round(percentile(margin, reference), 1),
+            state="experimental",
+            margin=margin,
+            baseline_margin=float(contributions[-1]),
+            contributions=sorted(
+                [
+                    {"feature": name, "value": row.get(name), "contribution": float(c)}
+                    for name, c in zip(FEATURES, contributions[:-1])
+                ],
+                key=lambda v: abs(v["contribution"]),
+                reverse=True,
+            )[:8],
+            groups=[{"name": k, "contribution": v} for k, v in groups.items()],
+        )
+        return result
+
+
+def active_scorer(pool, artifacts=ARTIFACTS):
+    active = read_json(artifacts / f"active-{pool}.json")
+    if not active:
+        return None
+    directory = (artifacts / active["version"]).resolve()
+    if directory.parent != artifacts.resolve():
+        raise ValueError("Invalid active artifact path")
+    return Scorer(directory)
