@@ -73,3 +73,39 @@ $('form').addEventListener('submit', async (e) => {
     if (generation === current) $('submit').disabled = false;
   }
 });
+
+(async () => {
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  let profile = null;
+  try {
+    const url = new URL(tab.url);
+    if (
+      url.protocol === 'https:' &&
+      ['www.chess.com', 'chess.com'].includes(url.hostname)
+    )
+      profile = url.pathname.match(/^\/member\/([a-zA-Z0-9_-]+)\/?$/)?.[1];
+  } catch {}
+  if (profile) $('username').value = profile;
+  const { pending } = await chrome.storage.local.get('pending');
+  if (
+    pending &&
+    (!profile || pending.username.toLowerCase() === profile.toLowerCase())
+  ) {
+    const current = ++generation;
+    $('username').value = pending.username;
+    $('pool').value = pending.pool;
+    $('result').hidden = false;
+    $('submit').disabled = true;
+    try {
+      await displayJob(await fetchJSON('/analyses/' + pending.job_id), current);
+    } catch {
+      $('message').textContent =
+        'Previous report unavailable. Start the local service and analyze again.';
+    } finally {
+      $('submit').disabled = false;
+    }
+  }
+})().catch(() => {
+  $('result').hidden = false;
+  $('message').textContent = 'Enter a username to review its public history.';
+});
