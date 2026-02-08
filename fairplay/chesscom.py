@@ -17,6 +17,13 @@ NETWORK_LOCK = threading.Lock()
 BASE = "https://api.chess.com/pub"
 
 
+def request_interval():
+    try:
+        return min(2.0, max(0.0, float(os.environ.get("FAIRPLAY_REQUEST_INTERVAL", ".15"))))
+    except ValueError:
+        return 0.15
+
+
 class SourceError(Exception):
     def __init__(self, message, code="upstream_unavailable"):
         super().__init__(message)
@@ -43,6 +50,16 @@ class ChessCom:
         self.data_dir = data_dir
         self.transport = transport
         self.observations = []
+        self.client = httpx.Client(timeout=20, follow_redirects=False, transport=transport)
+
+    def close(self):
+        self.client.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.close()
 
     def get(self, path: str, ttl=86400, refresh=False):
         if not re.fullmatch(r"/[a-zA-Z0-9_/-]+", path) or ".." in path:
@@ -60,7 +77,7 @@ class ChessCom:
                 raise SourceError(
                     "Chess.com requested a pause. Try again after the cooldown.", "rate_limited"
                 )
-            time.sleep(max(0, schedule.get("last_request", 0) + 0.4 - now))
+            time.sleep(max(0, schedule.get("last_request", 0) + request_interval() - now))
             headers = {
                 "User-Agent": os.environ.get(
                     "FAIRPLAY_USER_AGENT", "FairplayLab/0.1 (local public-history research)"
@@ -72,46 +89,44 @@ class ChessCom:
                 if cached.get("last_modified"):
                     headers["If-Modified-Since"] = cached["last_modified"]
             try:
-                with httpx.Client(timeout=20, follow_redirects=False, transport=self.transport) as client:
-                    with client.stream("GET", BASE + path, headers=headers) as response:
-                        if response.status_code == 429:
-                            delay = (
-                                max(60, int(response.headers.get("Retry-After", "60")))
-                                if response.headers.get("Retry-After", "60").isdigit()
-                                else 60
-                            )
-                            write_json(
-                                self.data_dir / "network-state.json", {"cooldown_until": time.time() + delay}
-                            )
-                            raise SourceError(
-                                "Chess.com rate limited this request. Collection is resumable.",
-                                "rate_limited",
-                            )
-                        if response.status_code in {404, 410}:
-                            raise SourceError("This public account or archive is unavailable.", "not_found")
-                        if response.status_code == 304 and cached:
-                            record = dict(cached, fetched_at=time.time())
-                        else:
-                            if response.status_code != 200:
-                                raise SourceError(f"Chess.com returned HTTP {response.status_code}.")
-                            size, chunks = 0, []
-                            for chunk in response.iter_bytes():
-                                size += len(chunk)
-                                if size > 25_000_000:
-                                    raise SourceError(
-                                        "Archive exceeds the 25 MB local request budget.", "budget_exceeded"
-                                    )
-                                chunks.append(chunk)
-                            import json
+                with self.client.stream("GET", BASE + path, headers=headers) as response:
+                    if response.status_code == 429:
+                        delay = (
+                            max(60, int(response.headers.get("Retry-After", "60")))
+                            if response.headers.get("Retry-After", "60").isdigit()
+                            else 60
+                        )
+                        write_json(
+                            self.data_dir / "network-state.json", {"cooldown_until": time.time() + delay}
+                        )
+                        raise SourceError(
+                            "Chess.com rate limited this request. Collection is resumable.", "rate_limited"
+                        )
+                    if response.status_code in {404, 410}:
+                        raise SourceError("This public account or archive is unavailable.", "not_found")
+                    if response.status_code == 304 and cached:
+                        record = dict(cached, fetched_at=time.time())
+                    else:
+                        if response.status_code != 200:
+                            raise SourceError(f"Chess.com returned HTTP {response.status_code}.")
+                        size, chunks = 0, []
+                        for chunk in response.iter_bytes():
+                            size += len(chunk)
+                            if size > 25_000_000:
+                                raise SourceError(
+                                    "Archive exceeds the 25 MB local request budget.", "budget_exceeded"
+                                )
+                            chunks.append(chunk)
+                        import json
 
-                            body = json.loads(b"".join(chunks))
-                            record = {
-                                "path": path,
-                                "fetched_at": time.time(),
-                                "etag": response.headers.get("etag"),
-                                "last_modified": response.headers.get("last-modified"),
-                                "body": body,
-                            }
+                        body = json.loads(b"".join(chunks))
+                        record = {
+                            "path": path,
+                            "fetched_at": time.time(),
+                            "etag": response.headers.get("etag"),
+                            "last_modified": response.headers.get("last-modified"),
+                            "body": body,
+                        }
             except (httpx.HTTPError, ValueError) as exc:
                 raise SourceError("Unable to read Chess.com's public data. Try again later.") from exc
             finally:
@@ -123,7 +138,9 @@ class ChessCom:
             self.observations.append({"path": path, "fetched_at": record["fetched_at"], "cached": False})
             return record["body"]
 
-    def history(self, username: str, months=3, archive_months=None, refresh=False):
+    def history(
+        self, username: str, months=3, archive_months=None, refresh=False, target_pool=None, target_games=50
+    ):
         username = normalize_username(username)
         profile = self.get(f"/player/{username}", refresh=refresh)
         canonical = normalize_username(profile.get("username", username))
@@ -143,6 +160,13 @@ class ChessCom:
         for month, path in selected:
             current = datetime.now(timezone.utc).strftime("%Y/%m")
             games.extend(self.get(path, ttl=3600 if month == current else 7 * 86400).get("games", []))
+            if target_pool:
+                usable = sum(
+                    g.get("rated") and g.get("rules") == "chess" and g.get("time_class") == target_pool
+                    for g in games
+                )
+                if usable >= target_games + 30:
+                    break
         return {
             "profile": profile,
             "games": games,
