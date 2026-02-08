@@ -1,15 +1,25 @@
 from __future__ import annotations
 
+import hashlib
 import logging
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
+from typing import Literal
+from urllib.parse import urlparse
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
 
-from .storage import ARTIFACTS, read_json
+from .chesscom import ChessCom, SourceError, normalize_username
+from .features import snapshot
+from .ml import active_scorer
+from .reports import build_report
+from .storage import ARTIFACTS, DATA, read_json, write_json
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +43,35 @@ app.add_middleware(
 )
 
 
+@app.middleware("http")
+async def local_requests(request: Request, call_next):
+    origin = request.headers.get("origin")
+    if request.method == "POST" and origin:
+        parsed = urlparse(origin)
+        if not (
+            parsed.scheme == "chrome-extension"
+            or (
+                parsed.scheme == "http"
+                and parsed.hostname in {"localhost", "127.0.0.1"}
+                and parsed.port == 3000
+            )
+        ):
+            return JSONResponse(
+                {"detail": "Only the local workspace and extension can create jobs."}, status_code=403
+            )
+    if int(request.headers.get("content-length", "0")) > 4096:
+        return JSONResponse({"detail": "Request exceeds the local API budget."}, status_code=413)
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+class AnalysisRequest(BaseModel):
+    username: str = Field(min_length=2, max_length=150)
+    pool: Literal["rapid", "blitz"] = "rapid"
+
+
 def model_status(pool):
     active = read_json(ARTIFACTS / f"active-{pool}.json")
     return active["version"] if active else None
@@ -41,3 +80,92 @@ def model_status(pool):
 @app.get("/api/health")
 def health():
     return {"status": "ok", "local_only": True, "models": {p: model_status(p) for p in ["rapid", "blitz"]}}
+
+
+def run_job(job_id, username, pool):
+    path = DATA / "jobs" / f"{job_id}.json"
+    try:
+        write_json(
+            path,
+            {
+                "job_id": job_id,
+                "status": "pending",
+                "message": "Fetching bounded public history…",
+                "created_at": time.time(),
+            },
+        )
+        history = ChessCom().history(username)
+        snap = snapshot(history, pool)
+        report = build_report(snap, active_scorer(pool))
+        report["report_id"] = job_id
+        write_json(path, {"job_id": job_id, "status": "ready", "report": report, "created_at": time.time()})
+    except SourceError as exc:
+        write_json(
+            path,
+            {
+                "job_id": job_id,
+                "status": "error",
+                "code": exc.code,
+                "message": str(exc),
+                "created_at": time.time(),
+            },
+        )
+    except Exception:
+        logger.exception("Analysis failed for job %s", job_id)
+        write_json(
+            path,
+            {
+                "job_id": job_id,
+                "status": "error",
+                "code": "analysis_failed",
+                "message": "The history could not be analyzed. Check the local service log and retry.",
+                "created_at": time.time(),
+            },
+        )
+    finally:
+        with app.state.lock:
+            app.state.pending.discard(job_id)
+
+
+@app.post("/api/analyses")
+def analyze(payload: AnalysisRequest):
+    try:
+        username = normalize_username(payload.username)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    key = f"{username}:{payload.pool}:{model_status(payload.pool)}:v1"
+    job_id = hashlib.sha256(key.encode()).hexdigest()[:32]
+    with app.state.lock:
+        cached = read_json(DATA / "jobs" / f"{job_id}.json")
+        if cached and cached["status"] == "ready" and time.time() - cached["created_at"] < 3600:
+            return cached
+        if job_id in app.state.pending:
+            return JSONResponse({"job_id": job_id, "status": "pending"}, status_code=202)
+        if len(app.state.pending) >= 8:
+            raise HTTPException(429, "Local analysis queue is full. Retry shortly.")
+        app.state.pending.add(job_id)
+        write_json(
+            DATA / "jobs" / f"{job_id}.json",
+            {"job_id": job_id, "status": "pending", "created_at": time.time()},
+        )
+        app.state.executor.submit(run_job, job_id, username, payload.pool)
+    return JSONResponse({"job_id": job_id, "status": "pending"}, status_code=202)
+
+
+@app.get("/api/analyses/{job_id}")
+def job(job_id: str):
+    import re
+
+    if not re.fullmatch(r"[a-f0-9]{32}", job_id):
+        raise HTTPException(404, "Unknown report")
+    result = read_json(DATA / "jobs" / f"{job_id}.json")
+    if not result:
+        raise HTTPException(404, "Unknown report")
+    if result["status"] == "pending" and job_id not in app.state.pending:
+        return dict(
+            result,
+            status="error",
+            code="interrupted",
+            message="The service restarted during collection. Submit the account again to resume from cached data.",
+        )
+    return result
