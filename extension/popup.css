@@ -1,0 +1,97 @@
+* {
+  box-sizing: border-box;
+}
+body {
+  width: 350px;
+  margin: 0;
+  font:
+    14px/1.5 'Segoe UI',
+    sans-serif;
+  color: #17243b;
+  background: #f2f5f9;
+}
+header {
+  background: #14233b;
+  color: #fff;
+  padding: 18px 22px;
+  font-size: 21px;
+  font-weight: 600;
+}
+header span {
+  color: #b9c8de;
+  font-weight: 400;
+}
+header small {
+  display: block;
+  font-size: 10px;
+  letter-spacing: 1.4px;
+  margin-top: 4px;
+  color: #a9c1f8;
+}
+main {
+  padding: 22px;
+}
+h1 {
+  font-size: 20px;
+  letter-spacing: -0.5px;
+  margin: 0;
+}
+p {
+  color: #58677d;
+}
+label {
+  display: block;
+  margin: 16px 0 6px;
+  font-weight: 600;
+}
+input,
+select,
+button {
+  font: inherit;
+  width: 100%;
+  height: 40px;
+  border: 1px solid #ccd6e5;
+  border-radius: 7px;
+  padding: 0 10px;
+  background: white;
+}
+button {
+  margin-top: 18px;
+  background: #245bdb;
+  color: white;
+  border: 0;
+  cursor: pointer;
+  font-weight: 600;
+}
+button:disabled {
+  opacity: 0.6;
+}
+section {
+  background: white;
+  padding: 16px;
+  border: 1px solid #dce3ec;
+  border-radius: 8px;
+  margin-top: 20px;
+}
+section p {
+  margin: 0 0 10px;
+}
+#score {
+  font-size: 32px;
+  color: #234b93;
+  display: block;
+}
+a {
+  color: #245bdb;
+}
+footer {
+  margin-top: 20px;
+  color: #67758a;
+  font-size: 12px;
+}
+input:focus-visible,
+button:focus-visible,
+select:focus-visible {
+  outline: 2px solid #245bdb;
+  outline-offset: 3px;
+}
