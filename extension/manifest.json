@@ -1,0 +1,15 @@
+{
+  "manifest_version": 3,
+  "name": "Fairplay Lab — local history",
+  "version": "0.1.0",
+  "description": "Manually review completed Chess.com history with your local Fairplay Lab service. No game controls or live analysis.",
+  "permissions": ["activeTab", "storage"],
+  "host_permissions": ["http://127.0.0.1:8000/*"],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Review player history"
+  },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'none'; connect-src http://127.0.0.1:8000"
+  }
+}

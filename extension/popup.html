@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Fairplay Lab</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <header>
+      Fairplay <span>/ lab</span><small>LOCAL HISTORY REVIEW</small>
+    </header>
+    <main>
+      <h1>Explore completed history.</h1>
+      <p>
+        Open a Chess.com profile or enter an account. No live positions or game
+        controls are accessed.
+      </p>
+      <form id="form">
+        <label for="username">Chess.com username</label
+        ><input
+          id="username"
+          required
+          minlength="2"
+          maxlength="50"
+          pattern="[a-zA-Z0-9_-]+"
+          autocomplete="off"
+        /><label for="pool">Time control</label
+        ><select id="pool">
+          <option value="rapid">Rapid</option>
+          <option value="blitz">Blitz</option></select
+        ><button id="submit" type="submit">Analyze history →</button>
+      </form>
+      <section id="result" aria-live="polite" hidden>
+        <p id="message"></p>
+        <strong id="score"></strong>
+        <p id="coverage"></p>
+        <a id="open" hidden target="_blank" rel="noreferrer"
+          >Open full report ↗</a
+        >
+      </section>
+      <footer>
+        Percentiles are reference ranks, not cheating probabilities. Automatic
+        pairing detection is not part of this version.
+      </footer>
+    </main>
+    <script src="popup.js"></script>
+  </body>
+</html>
