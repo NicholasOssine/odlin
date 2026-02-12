@@ -18,10 +18,11 @@ from pydantic import BaseModel, Field
 from .chesscom import ChessCom, SourceError, normalize_username
 from .features import snapshot
 from .ml import active_scorer
-from .reports import build_report
+from .reports import build_report, pool_rank, pool_summary
 from .storage import ARTIFACTS, DATA, read_json, write_json
 
 logger = logging.getLogger(__name__)
+POOLS = ["rapid", "blitz"]
 
 
 @asynccontextmanager
@@ -69,7 +70,7 @@ async def local_requests(request: Request, call_next):
 
 class AnalysisRequest(BaseModel):
     username: str = Field(min_length=2, max_length=150)
-    pool: Literal["rapid", "blitz"] = "rapid"
+    pool: Literal["rapid", "blitz"] | None = None
 
 
 def model_status(pool):
@@ -79,7 +80,17 @@ def model_status(pool):
 
 @app.get("/api/health")
 def health():
-    return {"status": "ok", "local_only": True, "models": {p: model_status(p) for p in ["rapid", "blitz"]}}
+    return {"status": "ok", "local_only": True, "models": {p: model_status(p) for p in POOLS}}
+
+
+def account_report(history, pool=None):
+    built = [
+        build_report(snapshot(history, candidate), active_scorer(candidate))
+        for candidate in ([pool] if pool else POOLS)
+    ]
+    report = max(built, key=pool_rank)
+    report["pools"] = [pool_summary(r, r is report) for r in built]
+    return report
 
 
 def run_job(job_id, username, pool):
@@ -94,9 +105,7 @@ def run_job(job_id, username, pool):
                 "created_at": time.time(),
             },
         )
-        history = ChessCom().history(username)
-        snap = snapshot(history, pool)
-        report = build_report(snap, active_scorer(pool))
+        report = account_report(ChessCom().history(username), pool)
         report["report_id"] = job_id
         write_json(path, {"job_id": job_id, "status": "ready", "report": report, "created_at": time.time()})
     except SourceError as exc:
@@ -133,7 +142,7 @@ def analyze(payload: AnalysisRequest):
         username = normalize_username(payload.username)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
-    key = f"{username}:{payload.pool}:{model_status(payload.pool)}:v1"
+    key = ":".join([username, payload.pool or "auto", *(str(model_status(p)) for p in POOLS), "v2"])
     job_id = hashlib.sha256(key.encode()).hexdigest()[:32]
     with app.state.lock:
         cached = read_json(DATA / "jobs" / f"{job_id}.json")

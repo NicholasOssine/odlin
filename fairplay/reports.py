@@ -7,6 +7,23 @@ import numpy as np
 from .features import GROUPS, score_eligibility
 
 
+def pool_rank(report):
+    s, c = report["scoring"], report["coverage"]
+    return (s["score"] is not None, s["state"] != "insufficient_data", c["games"], c["eligible_clock_moves"])
+
+
+def pool_summary(report, selected):
+    s, c = report["scoring"], report["coverage"]
+    return {
+        "pool": report["pool"],
+        "selected": selected,
+        "score": s["score"],
+        "state": s["state"],
+        "games": c["games"],
+        "eligible_clock_moves": c["eligible_clock_moves"],
+    }
+
+
 def build_report(snap, scorer=None):
     scoring = (
         scorer.score(snap)
