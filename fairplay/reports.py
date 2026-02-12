@@ -66,6 +66,70 @@ def flag_reasons(scoring, limit=3):
     ]
 
 
+def standout(values):
+    known = [v for v in values if v is not None]
+    if len(known) < 5:
+        return [0.0] * len(values)
+    mean, deviation = float(np.mean(known)), float(np.std(known))
+    if deviation < 1e-9:
+        return [0.0] * len(values)
+    return [0.0 if v is None else (v - mean) / deviation for v in values]
+
+
+def standout_game(snap, residuals=None):
+    games = snap["games"]
+    measured = []
+    for index, game in enumerate(games):
+        moves = [m["seconds"] for m in game["moves"] if m["eligible"]]
+        if len(moves) < 8:
+            measured.append(None)
+            continue
+        logs = np.log1p(moves)
+        residual = residuals[index] if residuals and index < len(residuals) else None
+        measured.append(
+            {
+                "evenness": -float(np.median(np.abs(logs - np.median(logs)))),
+                "clustered": float(np.mean([5 <= s <= 8 for s in moves])),
+                "pace": -float(np.median(logs)),
+                "surprise": float(game["score"] - game["expected_score"]),
+                "residual": abs(residual) if residual is not None else None,
+            }
+        )
+    if sum(row is not None for row in measured) < 5:
+        return None
+    scores = {key: standout([row[key] if row else None for row in measured]) for key, _ in SIGNALS}
+    totals = []
+    for index, row in enumerate(measured):
+        if not row:
+            totals.append(-9e9)
+            continue
+        weights = [
+            (scores[key][index], 2 if key == "residual" else 1)
+            for key, _ in SIGNALS
+            if row.get(key) is not None
+        ]
+        totals.append(sum(z * w for z, w in weights) / sum(w for _, w in weights))
+    pick = int(np.argmax(totals))
+    game, row = games[pick], measured[pick]
+    tags = sorted(
+        ((scores[key][pick], name) for key, name in SIGNALS if row.get(key) is not None), reverse=True
+    )
+    return {
+        "id": game["id"],
+        "url": game["url"],
+        "date": game["date"],
+        "opponent": game["opponent"],
+        "rating": game["rating"],
+        "opponent_rating": game["opponent_rating"],
+        "score": game["score"],
+        "time_control": game["time_control"],
+        "median_seconds": game["median_seconds"],
+        "moves": sum(m["eligible"] for m in game["moves"]),
+        "deviation": round(float(totals[pick]), 2),
+        "tags": [name for z, name in tags[:2] if z >= 0.8],
+    }
+
+
 def pool_rank(report):
     s, c = report["scoring"], report["coverage"]
     return (s["score"] is not None, s["state"] != "insufficient_data", c["games"], c["eligible_clock_moves"])
@@ -141,8 +205,11 @@ def build_report(snap, scorer=None):
         }
         for k, (title, description, unit) in descriptions.items()
     ]
+    residuals = scoring.pop("game_residuals", None)
     return {
         "username": snap["username"],
+        "reasons": flag_reasons(scoring),
+        "standout_game": standout_game(snap, residuals),
         "platform": snap["platform"],
         "pool": snap["pool"],
         "title": snap.get("title"),
