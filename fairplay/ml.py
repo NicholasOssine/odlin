@@ -30,6 +30,33 @@ def percentile(margin, reference):
     return float(100 * (np.sum(reference < margin) + 0.5 * np.sum(reference == margin)) / len(reference))
 
 
+def percentile_interval(margin, reference):
+    reference = np.asarray(reference)
+    n = len(reference)
+    if not n:
+        raise ValueError("A nonempty independent reference cohort is required")
+    successes = float(np.sum(reference < margin) + 0.5 * np.sum(reference == margin))
+    z = 1.959963984540054
+    center = (successes + z * z / 2) / (n + z * z)
+    half = z * np.sqrt(successes * (n - successes) / n + z * z / 4) / (n + z * z)
+    return [round(100 * max(0, center - half), 1), round(100 * min(1, center + half), 1)]
+
+
+def reference_spread(margin, reference, bins=22):
+    values = np.asarray(reference, dtype=float)
+    counts, edges = np.histogram(values, bins=bins)
+    mean, deviation = float(values.mean()), float(values.std())
+    return {
+        "counts": counts.tolist(),
+        "min": float(edges[0]),
+        "max": float(edges[-1]),
+        "mean": mean,
+        "std": deviation,
+        "margin": float(margin),
+        "z": float((margin - mean) / deviation) if deviation > 1e-9 else None,
+    }
+
+
 def label(snap):
     if snap.get("source_status") == "closed:fair_play_violations":
         return 1
@@ -46,20 +73,24 @@ def context_matrix(moves):
     return np.array([[m[k] for k in CONTEXT] for m in moves], dtype=float)
 
 
+def game_residuals(snap, norm, scale):
+    all_moves = moves_for([snap])
+    if not all_moves:
+        return [], []
+    predictions = norm.predict(context_matrix(all_moves), num_threads=2)
+    values = (np.log1p([m["seconds"] for m in all_moves]) - predictions) / scale
+    means, offset = [], 0
+    for game in snap["games"]:
+        count = sum(m["eligible"] for m in game["moves"])
+        means.append(float(np.mean(values[offset : offset + count])) if count else None)
+        offset += count
+    return values.tolist(), means
+
+
 def residual_features(snap, norm, scale):
     features = dict(snap["features"])
-    means, residuals = [], []
-    all_moves = moves_for([snap])
-    if all_moves:
-        predictions = norm.predict(context_matrix(all_moves), num_threads=2)
-        values = (np.log1p([m["seconds"] for m in all_moves]) - predictions) / scale
-        residuals = values.tolist()
-        offset = 0
-        for game in snap["games"]:
-            count = sum(m["eligible"] for m in game["moves"])
-            if count:
-                means.append(float(np.mean(values[offset : offset + count])))
-                offset += count
+    residuals, per_game = game_residuals(snap, norm, scale)
+    means = [m for m in per_game if m is not None]
     if residuals:
         r = np.array(residuals)
         values = [
