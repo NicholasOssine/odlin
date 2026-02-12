@@ -6,6 +6,65 @@ import numpy as np
 
 from .features import GROUPS, score_eligibility
 
+PHRASES = {
+    "account_age_log": "New account",
+    "rating": "Rating level",
+    "rating_gain": "Fast rating climb",
+    "rating_slope": "Steep rating trend",
+    "rating_volatility": "Unstable rating",
+    "result_residual": "Results beat expectation",
+    "win_rate": "High win rate",
+    "longest_win_streak": "Long win streak",
+    "games_per_day": "Heavy daily volume",
+    "active_day_fraction": "Plays most days",
+    "opponent_repeat_share": "Repeated opponents",
+    "median_seconds": "Typical move time",
+    "time_iqr_ratio": "Narrow move-time spread",
+    "log_time_mad": "Even move times",
+    "time_entropy": "Little timing variety",
+    "band_5_8_share": "Move times cluster in one window",
+    "near_zero_share": "Many instant moves",
+    "scramble_share": "Low-clock scrambles",
+    "forced_median": "Slow on forced moves",
+    "recapture_median": "Slow on recaptures",
+    "time_branch_correlation": "Time ignores position complexity",
+    "time_autocorrelation": "Repeating move-time rhythm",
+    "game_median_spread": "Same pace in every game",
+    "residual_mean": "Off the expected pace",
+    "residual_abs_mean": "Consistently off pace",
+    "residual_std": "Erratic against the pace model",
+    "residual_q10": "Unusually fast moments",
+    "residual_q90": "Unusually slow moments",
+    "residual_tail_share": "Frequent timing outliers",
+    "residual_game_spread": "Pace shifts between games",
+    "residual_top3_games": "A few games stand far out",
+}
+SIGNALS = [
+    ("evenness", "Metronomic timing"),
+    ("clustered", "Move times in one window"),
+    ("pace", "Faster than their norm"),
+    ("surprise", "Beat a stronger opponent"),
+    ("residual", "Off the expected pace"),
+]
+
+
+def flag_reasons(scoring, limit=3):
+    positive = sorted(
+        (c for c in scoring.get("contributions", []) if c["contribution"] > 0),
+        key=lambda c: c["contribution"],
+        reverse=True,
+    )[:limit]
+    peak = positive[0]["contribution"] if positive else 1
+    return [
+        {
+            "feature": c["feature"],
+            "label": PHRASES.get(c["feature"], c["feature"].replace("_", " ")),
+            "weight": round(c["contribution"] / peak, 3),
+            "group": GROUPS[c["feature"]],
+        }
+        for c in positive
+    ]
+
 
 def pool_rank(report):
     s, c = report["scoring"], report["coverage"]
