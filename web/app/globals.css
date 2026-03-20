@@ -1,0 +1,80 @@
+:root {
+  --bg: #0f151d;
+  --panel: #161f2a;
+  --raised: #1c2735;
+  --line: #26313f;
+  --text: #e8eef6;
+  --dim: #93a4b9;
+  --faint: #5f7189;
+  --good: #3fb98a;
+  --watch: #e0a83a;
+  --high: #e56464;
+  --focus: #6ea8ff;
+  --verdict: var(--dim);
+  --display:
+    'Bahnschrift', 'Segoe UI Variable Display', 'Segoe UI', system-ui,
+    sans-serif;
+  --body: 'Segoe UI', system-ui, -apple-system, sans-serif;
+  color-scheme: dark;
+}
+[data-theme='light'] {
+  --bg: #eceff4;
+  --panel: #ffffff;
+  --raised: #f4f6fa;
+  --line: #d7dee8;
+  --text: #101820;
+  --dim: #53627a;
+  --faint: #8493a8;
+  --good: #17805c;
+  --watch: #92650b;
+  --high: #b94141;
+  --focus: #1d5fd0;
+  color-scheme: light;
+}
+* {
+  box-sizing: border-box;
+}
+p,
+h1,
+h2,
+h3,
+dl,
+ul {
+  margin: 0;
+}
+html {
+  scroll-behavior: smooth;
+}
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--body);
+  font-size: 15px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+button,
+input {
+  font: inherit;
+  color: inherit;
+}
+button {
+  cursor: pointer;
+}
+a {
+  color: inherit;
+}
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 3px;
+  border-radius: 2px;
+}
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
