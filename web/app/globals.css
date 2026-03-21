@@ -78,3 +78,103 @@ a {
   clip-path: inset(50%);
   white-space: nowrap;
 }
+.shell {
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+  max-width: 860px;
+  margin: 0 auto;
+  padding: 0 24px 40px;
+}
+
+.bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 64px;
+}
+.mark {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-family: var(--display);
+  font-size: 17px;
+  letter-spacing: 0.02em;
+}
+.mark b {
+  font-weight: 600;
+}
+.mark span {
+  color: var(--dim);
+  font-weight: 400;
+}
+.mark svg {
+  display: block;
+}
+.theme {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  background: var(--panel);
+  color: var(--dim);
+}
+.theme:hover {
+  color: var(--text);
+}
+
+.find {
+  display: flex;
+  gap: 8px;
+}
+.find-input {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+}
+.find-input svg {
+  position: absolute;
+  left: 14px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--faint);
+}
+.find input {
+  width: 100%;
+  height: 52px;
+  padding: 0 16px 0 44px;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  background: var(--panel);
+  outline-offset: -2px;
+}
+.find input::placeholder {
+  color: var(--faint);
+}
+.find button {
+  height: 52px;
+  padding: 0 22px;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  background: var(--raised);
+  font-weight: 600;
+}
+.find button:hover:not(:disabled) {
+  border-color: var(--dim);
+}
+.find button:disabled {
+  color: var(--faint);
+  cursor: default;
+}
+.opening {
+  padding: 13vh 0 0;
+}
+.opening .find input,
+.opening .find button {
+  height: 62px;
+}
+.opening .find input {
+  font-size: 17px;
+}
