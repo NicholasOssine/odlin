@@ -1,5 +1,7 @@
 'use client';
 
+import { type CSSProperties } from 'react';
+
 export type Game = {
   id: string;
   date: string;
@@ -100,4 +102,56 @@ function day(value: number | string) {
     month: 'short',
     year: 'numeric',
   });
+}
+
+export function PlayerReport({
+  report,
+}: {
+  report: Report;
+}) {
+  const s = report.scoring,
+    score = s.score;
+  const tone =
+    score === null
+      ? 'var(--faint)'
+      : score >= 95
+        ? 'var(--high)'
+        : score >= 75
+          ? 'var(--watch)'
+          : 'var(--good)';
+  const word =
+    score === null
+      ? WITHOUT_SCORE[s.state] || 'No rank'
+      : score >= 95
+        ? 'Highly unusual'
+        : score >= 75
+          ? 'Unusual'
+          : 'Typical';
+  return (
+    <section style={{ '--verdict': tone } as CSSProperties}>
+      <p className="who">
+        <b>{report.username}</b>
+        {report.title && <i>{report.title}</i>}
+        <i>to {day(report.feature_cutoff_at)}</i>
+      </p>
+      <div className="verdict">
+        <div className="figure">
+          {score === null ? (
+            <p className="word alone">{word}</p>
+          ) : (
+            <>
+              <p className="value">
+                {Math.floor(score)}
+                <small>of 100</small>
+              </p>
+              <p className="word">{word}</p>
+              <p className="caveat">
+                A rank against unmarked accounts, not proof of cheating.
+              </p>
+            </>
+          )}
+        </div>
+      </div>
+    </section>
+  );
 }

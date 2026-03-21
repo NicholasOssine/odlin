@@ -233,3 +233,68 @@ a {
     background: var(--dim);
   }
 }
+
+.who {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 30px 0 0;
+  font-size: 14px;
+  color: var(--dim);
+}
+.who b {
+  font-size: 19px;
+  font-weight: 600;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.who i {
+  font-style: normal;
+  color: var(--faint);
+}
+.verdict {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 48px;
+  padding: 26px 0 40px;
+  border-bottom: 1px solid var(--line);
+}
+.figure {
+  min-width: 0;
+}
+.value {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  font-family: var(--display);
+  font-weight: 600;
+  font-size: clamp(88px, 15vw, 156px);
+  line-height: 0.86;
+  letter-spacing: -0.04em;
+  color: var(--verdict);
+}
+.value small {
+  font-size: 0.16em;
+  font-weight: 400;
+  letter-spacing: 0;
+  color: var(--faint);
+}
+.word.alone {
+  margin: 0;
+  font-size: clamp(26px, 4.6vw, 44px);
+  letter-spacing: -0.02em;
+  color: var(--dim);
+}
+.word {
+  margin: 18px 0 0;
+  font-size: clamp(17px, 2.4vw, 21px);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+.caveat {
+  margin: 8px 0 0;
+  max-width: 34ch;
+  color: var(--faint);
+  font-size: 13px;
+}
