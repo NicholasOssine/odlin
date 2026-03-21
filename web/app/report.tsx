@@ -125,12 +125,47 @@ function Hundred({ score }: { score: number }) {
   );
 }
 
+function Spread({
+  data,
+}: {
+  data: NonNullable<Report['scoring']['reference_distribution']>;
+}) {
+  const peak = Math.max(1, ...data.counts);
+  const span = data.max - data.min;
+  const at =
+    span > 0
+      ? Math.min(100, Math.max(0, ((data.margin - data.min) / span) * 100))
+      : 50;
+  return (
+    <>
+      <div
+        className="spread"
+        role="img"
+        aria-label={`Reference accounts by model response; this account sits ${num(data.z, 1)} standard deviations from their mean`}
+      >
+        {data.counts.map((count, index) => (
+          <i key={index} style={{ height: `${(count / peak) * 100}%` }} />
+        ))}
+        <b style={{ left: `${at}%` }} />
+      </div>
+      <p className="spread-foot">
+        <span>Unmarked accounts, same rating</span>
+        <b>
+          {data.z !== null && data.z > 0 ? '+' : ''}
+          {num(data.z, 1)}σ
+        </b>
+      </p>
+    </>
+  );
+}
+
 export function PlayerReport({
   report,
 }: {
   report: Report;
 }) {
   const s = report.scoring,
+    c = report.coverage,
     score = s.score;
   const tone =
     score === null
@@ -148,6 +183,7 @@ export function PlayerReport({
         : score >= 75
           ? 'Unusual'
           : 'Typical';
+  const moveTime = report.evidence.find((e) => e.key === 'median_seconds');
   return (
     <section style={{ '--verdict': tone } as CSSProperties}>
       <p className="who">
@@ -174,6 +210,26 @@ export function PlayerReport({
         </div>
         {score !== null && <Hundred score={score} />}
       </div>
+      {s.reference_distribution && (
+        <section className="block">
+          <h2>Against similar accounts</h2>
+          <Spread data={s.reference_distribution} />
+        </section>
+      )}
+      <section className="block numbers">
+        <div>
+          <b>{c.games}</b>
+          <span>games</span>
+        </div>
+        <div>
+          <b>{num(moveTime?.value)}s</b>
+          <span>typical move</span>
+        </div>
+        <div>
+          <b>{Math.round(c.clock_fraction * 100)}%</b>
+          <span>clocks read</span>
+        </div>
+      </section>
     </section>
   );
 }

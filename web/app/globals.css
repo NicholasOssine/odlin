@@ -319,3 +319,47 @@ a {
     0 0 0 2px var(--bg),
     0 0 0 3px var(--verdict);
 }
+
+.block {
+  padding: 30px 0;
+  border-bottom: 1px solid var(--line);
+}
+.block h2 {
+  margin: 0 0 18px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--dim);
+}
+.spread {
+  position: relative;
+  display: flex;
+  align-items: flex-end;
+  gap: 3px;
+  height: 84px;
+}
+.spread b {
+  position: absolute;
+  top: -6px;
+  bottom: -4px;
+  width: 2px;
+  margin-left: -1px;
+  background: var(--verdict);
+}
+.spread i {
+  flex: 1;
+  min-height: 2px;
+  border-radius: 1px 1px 0 0;
+  background: var(--line);
+}
+.spread-foot {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 10px;
+  font-size: 13px;
+  color: var(--faint);
+}
+.spread-foot b {
+  color: var(--verdict);
+  font-family: var(--display);
+  font-size: 15px;
+}
