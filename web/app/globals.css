@@ -298,3 +298,24 @@ a {
   color: var(--faint);
   font-size: 13px;
 }
+.hundred {
+  display: grid;
+  grid-template-columns: repeat(10, 1fr);
+  gap: 3px;
+  width: 214px;
+  flex: none;
+}
+.hundred i {
+  aspect-ratio: 1;
+  border-radius: 1px;
+  background: var(--line);
+}
+.hundred i.below {
+  background: color-mix(in srgb, var(--verdict) 38%, var(--line));
+}
+.hundred i.here {
+  background: var(--verdict);
+  box-shadow:
+    0 0 0 2px var(--bg),
+    0 0 0 3px var(--verdict);
+}

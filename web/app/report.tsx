@@ -104,6 +104,27 @@ function day(value: number | string) {
   });
 }
 
+function Hundred({ score }: { score: number }) {
+  const here = Math.min(100, Math.max(1, Math.ceil(score)));
+  return (
+    <div
+      className="hundred"
+      role="img"
+      aria-label={`Ranks above ${Math.floor(score)} of every 100 unmarked accounts`}
+    >
+      {Array.from({ length: 100 }, (_, index) => {
+        const cell = 100 - index;
+        return (
+          <i
+            key={cell}
+            className={cell === here ? 'here' : cell < here ? 'below' : ''}
+          />
+        );
+      })}
+    </div>
+  );
+}
+
 export function PlayerReport({
   report,
 }: {
@@ -151,6 +172,7 @@ export function PlayerReport({
             </>
           )}
         </div>
+        {score !== null && <Hundred score={score} />}
       </div>
     </section>
   );
