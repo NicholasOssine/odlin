@@ -385,3 +385,33 @@ a {
   height: 100%;
   background: var(--verdict);
 }
+.actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 16px;
+}
+.act {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 38px;
+  padding: 0 16px;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  background: var(--raised);
+  font-size: 14px;
+  font-weight: 600;
+}
+.act:hover {
+  border-color: var(--dim);
+}
+.act.flag {
+  color: var(--verdict);
+  border-color: color-mix(in srgb, var(--verdict) 45%, var(--line));
+}
+.act-note {
+  max-width: 52ch;
+  margin-top: 10px;
+  color: var(--faint);
+  font-size: 12px;
+}

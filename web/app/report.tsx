@@ -1,6 +1,7 @@
 'use client';
 
-import { type CSSProperties } from 'react';
+import { type CSSProperties, useState } from 'react';
+import { Ban, Check, Flag } from 'lucide-react';
 
 export type Game = {
   id: string;
@@ -103,6 +104,17 @@ function day(value: number | string) {
     year: 'numeric',
   });
 }
+function chessURL(value: string) {
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' &&
+      ['www.chess.com', 'chess.com'].includes(url.hostname)
+      ? value
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 function Hundred({ score }: { score: number }) {
   const here = Math.min(100, Math.max(1, Math.ceil(score)));
@@ -159,6 +171,64 @@ function Spread({
   );
 }
 
+function summary(report: Report) {
+  const game = report.standout_game;
+  const rank = report.scoring.score;
+  return [
+    `${report.username}: rank ${rank === null ? 'none' : Math.round(rank)} of 100 against unmarked accounts of similar rating (Fairplay Lab, ${report.pool}).`,
+    (report.reasons || []).length
+      ? `Flagged for: ${(report.reasons || []).map((r) => r.label.toLowerCase()).join('; ')}.`
+      : '',
+    game
+      ? `Most unusual game vs ${game.opponent} (${game.opponent_rating}) on ${day(game.date)}, ${game.moves} timed moves, median ${num(game.median_seconds)}s${game.tags.length ? `: ${game.tags.join('; ').toLowerCase()}` : ''}.`
+      : '',
+    game ? chessURL(game.url) || '' : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+function toClipboard(text: string, done: (ok: boolean) => void) {
+  navigator.clipboard
+    ?.writeText(text)
+    .then(() => done(true))
+    .catch(() => done(false));
+}
+
+function Actions({ report }: { report: Report }) {
+  const [copied, setCopied] = useState(false);
+  const profile = `https://www.chess.com/member/${encodeURIComponent(report.username)}`;
+  const openProfile = () =>
+    window.open(profile, '_blank', 'noopener,noreferrer');
+  return (
+    <>
+      <div className="actions">
+        <button
+          type="button"
+          className="act flag"
+          onClick={() => {
+            toClipboard(summary(report), (ok) => {
+              if (!ok) return;
+              setCopied(true);
+              setTimeout(() => setCopied(false), 1600);
+            });
+            openProfile();
+          }}
+        >
+          {copied ? <Check size={15} /> : <Flag size={15} />} Report
+        </button>
+        <button type="button" className="act" onClick={openProfile}>
+          <Ban size={15} /> Block
+        </button>
+      </div>
+      <p className="act-note">
+        Both open their profile, where Chess.com keeps Report and Block. Report
+        copies the evidence above for the form.
+      </p>
+    </>
+  );
+}
+
 export function PlayerReport({
   report,
 }: {
@@ -183,6 +253,12 @@ export function PlayerReport({
         : score >= 75
           ? 'Unusual'
           : 'Typical';
+  const interval = s.score_interval_95;
+  const certain =
+    s.state === 'experimental' &&
+    score !== null &&
+    score >= 95 &&
+    (!interval || interval[0] >= 95);
   const moveTime = report.evidence.find((e) => e.key === 'median_seconds');
   return (
     <section style={{ '--verdict': tone } as CSSProperties}>
@@ -227,6 +303,11 @@ export function PlayerReport({
               </span>
             </p>
           ))}
+        </section>
+      )}
+      {certain && (
+        <section className="block">
+          <Actions report={report} />
         </section>
       )}
       <section className="block numbers">
