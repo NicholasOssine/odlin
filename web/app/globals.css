@@ -363,3 +363,25 @@ a {
   font-family: var(--display);
   font-size: 15px;
 }
+.reason {
+  display: grid;
+  grid-template-columns: 1fr 120px;
+  align-items: center;
+  gap: 16px;
+  padding: 11px 0;
+  border-top: 1px solid var(--line);
+}
+.reason:first-of-type {
+  border-top: 0;
+}
+.reason span {
+  height: 6px;
+  border-radius: 1px;
+  background: var(--raised);
+  overflow: hidden;
+}
+.reason span i {
+  display: block;
+  height: 100%;
+  background: var(--verdict);
+}

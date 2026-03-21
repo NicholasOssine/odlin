@@ -216,6 +216,19 @@ export function PlayerReport({
           <Spread data={s.reference_distribution} />
         </section>
       )}
+      {(report.reasons || []).length > 0 && (
+        <section className="block">
+          <h2>What stood out</h2>
+          {report.reasons?.map((reason) => (
+            <p className="reason" key={reason.feature}>
+              {reason.label}
+              <span>
+                <i style={{ width: `${Math.max(6, reason.weight * 100)}%` }} />
+              </span>
+            </p>
+          ))}
+        </section>
+      )}
       <section className="block numbers">
         <div>
           <b>{c.games}</b>
