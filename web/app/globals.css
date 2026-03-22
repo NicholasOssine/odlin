@@ -385,6 +385,60 @@ a {
   height: 100%;
   background: var(--verdict);
 }
+.game {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  background: var(--panel);
+}
+.game-main {
+  flex: 1;
+  min-width: 0;
+}
+.game-main b {
+  font-size: 16px;
+  font-weight: 600;
+}
+.game-main p {
+  margin: 3px 0 0;
+  font-size: 13px;
+  color: var(--faint);
+}
+.tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
+}
+.tags span {
+  padding: 3px 8px;
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  font-size: 12px;
+  color: var(--dim);
+}
+.game-acts {
+  display: flex;
+  flex: none;
+  gap: 6px;
+}
+.icon {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  background: var(--raised);
+  color: var(--dim);
+}
+.icon:hover {
+  color: var(--text);
+  border-color: var(--dim);
+}
 .actions {
   display: flex;
   gap: 8px;

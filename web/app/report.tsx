@@ -1,7 +1,7 @@
 'use client';
 
 import { type CSSProperties, useState } from 'react';
-import { Ban, Check, Flag } from 'lucide-react';
+import { Ban, Check, Copy, ExternalLink, Flag } from 'lucide-react';
 
 export type Game = {
   id: string;
@@ -195,6 +195,64 @@ function toClipboard(text: string, done: (ok: boolean) => void) {
     .catch(() => done(false));
 }
 
+function Standout({
+  game,
+  report,
+}: {
+  game: NonNullable<Report['standout_game']>;
+  report: Report;
+}) {
+  const [copied, setCopied] = useState(false);
+  const link = chessURL(game.url);
+  const copy = () => {
+    toClipboard(summary(report), (ok) => {
+      if (!ok) return;
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1600);
+    });
+  };
+  return (
+    <div className="game">
+      <div className="game-main">
+        <b>
+          vs {game.opponent} ({game.opponent_rating})
+        </b>
+        <p>
+          {day(game.date)}, {game.time_control}, {game.moves} timed moves
+        </p>
+        {game.tags.length > 0 && (
+          <div className="tags">
+            {game.tags.map((tag) => (
+              <span key={tag}>{tag}</span>
+            ))}
+          </div>
+        )}
+      </div>
+      <div className="game-acts">
+        <button
+          type="button"
+          className="icon"
+          onClick={copy}
+          aria-label="Copy for a report"
+        >
+          {copied ? <Check size={16} /> : <Copy size={16} />}
+        </button>
+        {link && (
+          <a
+            className="icon"
+            href={link}
+            target="_blank"
+            rel="noreferrer"
+            aria-label="Open the game on Chess.com"
+          >
+            <ExternalLink size={16} />
+          </a>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function Actions({ report }: { report: Report }) {
   const [copied, setCopied] = useState(false);
   const profile = `https://www.chess.com/member/${encodeURIComponent(report.username)}`;
@@ -307,6 +365,12 @@ export function PlayerReport({
       )}
       {certain && (
         <section className="block">
+          {report.standout_game && (
+            <>
+              <h2>Most unusual game</h2>
+              <Standout game={report.standout_game} report={report} />
+            </>
+          )}
           <Actions report={report} />
         </section>
       )}
