@@ -469,3 +469,63 @@ a {
   color: var(--faint);
   font-size: 12px;
 }
+.numbers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 44px;
+}
+.numbers b {
+  display: block;
+  font-family: var(--display);
+  font-size: 30px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+.numbers span {
+  font-size: 13px;
+  color: var(--faint);
+}
+
+.more {
+  padding: 22px 0 0;
+}
+.more > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: fit-content;
+  color: var(--dim);
+  font-size: 14px;
+  list-style: none;
+}
+.more > summary::-webkit-details-marker {
+  display: none;
+}
+.more > summary:hover {
+  color: var(--text);
+}
+.more[open] > summary svg {
+  transform: rotate(180deg);
+}
+.sheet {
+  display: grid;
+  gap: 26px;
+  padding: 24px 0 0;
+}
+.sheet h3 {
+  margin: 0 0 10px;
+  font-size: 14px;
+  font-weight: 600;
+}
+.sheet p,
+.sheet li {
+  margin: 0 0 8px;
+  max-width: 70ch;
+  color: var(--dim);
+  font-size: 13px;
+  line-height: 1.7;
+}
+.sheet ul {
+  margin: 0;
+  padding-left: 18px;
+}
