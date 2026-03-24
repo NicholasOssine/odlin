@@ -451,6 +451,46 @@ export function PlayerReport({
               ))}
             </ul>
           </div>
+          <div>
+            <h3>Receipt</h3>
+            <dl className="rows">
+              <div>
+                <dt>Account status</dt>
+                <dd>{report.source_status}</dd>
+              </div>
+              <div>
+                <dt>Status seen</dt>
+                <dd>{day(report.status_observed_at)}</dd>
+              </div>
+              <div>
+                <dt>Games before</dt>
+                <dd>{day(report.feature_cutoff_at)}</dd>
+              </div>
+              <div>
+                <dt>Oldest fetch</dt>
+                <dd>{day(report.source_observed_at)}</dd>
+              </div>
+              <div>
+                <dt>Model</dt>
+                <dd>{s.model_version || 'none active'}</dd>
+              </div>
+              <div>
+                <dt>Features</dt>
+                <dd>{report.feature_version}</dd>
+              </div>
+              <div>
+                <dt>Reference accounts</dt>
+                <dd>
+                  {s.reference_count || '—'}
+                  {s.rating_band ? `, rated ${s.rating_band.join('–')}` : ''}
+                </dd>
+              </div>
+              <div>
+                <dt>Excluded games</dt>
+                <dd>{c.excluded_games}</dd>
+              </div>
+            </dl>
+          </div>
         </div>
       </details>
     </section>

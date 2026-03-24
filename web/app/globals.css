@@ -529,3 +529,25 @@ a {
   margin: 0;
   padding-left: 18px;
 }
+.rows {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  gap: 0 28px;
+  margin: 0;
+}
+.rows > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 7px 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+}
+.rows dt {
+  color: var(--faint);
+}
+.rows dd {
+  margin: 0;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
