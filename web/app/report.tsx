@@ -1,7 +1,16 @@
 'use client';
 
 import { type CSSProperties, useState } from 'react';
-import { Ban, Check, Copy, ExternalLink, Flag } from 'lucide-react';
+import {
+  ArrowDownToLine,
+  Ban,
+  Bookmark,
+  Check,
+  ChevronDown,
+  Copy,
+  ExternalLink,
+  Flag,
+} from 'lucide-react';
 
 export type Game = {
   id: string;
@@ -289,8 +298,12 @@ function Actions({ report }: { report: Report }) {
 
 export function PlayerReport({
   report,
+  onSave,
+  isSaved,
 }: {
   report: Report;
+  onSave: (r: Report) => void;
+  isSaved: boolean;
 }) {
   const s = report.scoring,
     c = report.coverage,
@@ -318,6 +331,17 @@ export function PlayerReport({
     score >= 95 &&
     (!interval || interval[0] >= 95);
   const moveTime = report.evidence.find((e) => e.key === 'median_seconds');
+  const download = () => {
+    const blob = new Blob([JSON.stringify(report, null, 2)], {
+      type: 'application/json',
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `fairplay-${report.username}.json`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
   return (
     <section style={{ '--verdict': tone } as CSSProperties}>
       <p className="who">
@@ -388,6 +412,47 @@ export function PlayerReport({
           <span>clocks read</span>
         </div>
       </section>
+      <details className="more">
+        <summary>
+          Everything else <ChevronDown size={15} />
+        </summary>
+        <div className="sheet">
+          <div className="acts">
+            <button type="button" onClick={() => onSave(report)}>
+              <Bookmark size={14} /> {isSaved ? 'Saved' : 'Save'}
+            </button>
+            <button type="button" onClick={download}>
+              <ArrowDownToLine size={14} /> Export
+            </button>
+          </div>
+          <div>
+            <h3>Reading this</h3>
+            <p>
+              A classifier trained on accounts publicly closed for fair-play
+              violations scores this account, and that score is ranked against
+              separate unmarked accounts of similar rating. Unmarked accounts
+              are not verified clean, and ordinary players fill the whole 0–100
+              scale, so a high rank raises a question rather than settling one.
+            </p>
+            <p>
+              Each time control is modelled on its own. The report follows the
+              history this account supports best — {report.pool}, chosen by
+              games and usable clocks, never by which one scored higher.
+              {report.pools
+                ?.filter((p) => !p.selected && p.games > 0)
+                .map(
+                  (p) =>
+                    ` Its ${p.pool} history holds ${p.games} games${p.score === null ? ' and no rank of its own' : `, ranked ${Math.floor(p.score)}`}.`,
+                )}
+            </p>
+            <ul>
+              {report.limitations.map((limit) => (
+                <li key={limit}>{limit}</li>
+              ))}
+            </ul>
+          </div>
+        </div>
+      </details>
     </section>
   );
 }
