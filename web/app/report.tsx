@@ -491,6 +491,66 @@ export function PlayerReport({
               </div>
             </dl>
           </div>
+          <div>
+            <h3>Games</h3>
+            <div className="scroller">
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>Date</th>
+                    <th>Opponent</th>
+                    <th>Rating</th>
+                    <th>Control</th>
+                    <th>Result</th>
+                    <th>Move</th>
+                    <th>
+                      <span className="sr-only">Link</span>
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {report.games.map((game) => (
+                    <tr key={game.id}>
+                      <td>{game.date.slice(0, 10)}</td>
+                      <td>{game.opponent}</td>
+                      <td>
+                        {game.rating}/{game.opponent_rating}
+                      </td>
+                      <td>{game.time_control}</td>
+                      <td
+                        className={
+                          game.score === 1
+                            ? 'win'
+                            : game.score === 0
+                              ? 'loss'
+                              : ''
+                        }
+                      >
+                        {game.score === 1
+                          ? 'win'
+                          : game.score === 0
+                            ? 'loss'
+                            : 'draw'}
+                      </td>
+                      <td>{num(game.median_seconds)}s</td>
+                      <td>
+                        {chessURL(game.url) && (
+                          <a
+                            href={chessURL(game.url)}
+                            target="_blank"
+                            rel="noreferrer"
+                            aria-label={`Open the game against ${game.opponent}`}
+                          >
+                            <ExternalLink size={13} />
+                          </a>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
         </div>
       </details>
     </section>

@@ -551,3 +551,90 @@ a {
   text-align: right;
   overflow-wrap: anywhere;
 }
+.table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+.table th {
+  padding: 6px 10px 6px 0;
+  text-align: left;
+  font-weight: 400;
+  color: var(--faint);
+}
+.table td {
+  padding: 7px 10px 7px 0;
+  border-top: 1px solid var(--line);
+  white-space: nowrap;
+}
+.table td:first-child {
+  color: var(--faint);
+}
+.scroller {
+  overflow-x: auto;
+}
+.win {
+  color: var(--good);
+}
+.loss {
+  color: var(--faint);
+}
+.acts {
+  display: flex;
+  gap: 8px;
+}
+.acts button {
+  height: 34px;
+  padding: 0 14px;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  background: var(--raised);
+  color: var(--dim);
+  font-size: 13px;
+}
+.acts button:hover {
+  color: var(--text);
+}
+.foot {
+  margin-top: auto;
+  padding: 40px 0 0;
+  color: var(--faint);
+  font-size: 12px;
+}
+.foot a {
+  color: var(--dim);
+}
+
+@media (max-width: 660px) {
+  .shell {
+    padding: 0 18px 56px;
+  }
+  .verdict {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 32px;
+  }
+  .hundred {
+    width: 100%;
+  }
+  .find {
+    flex-wrap: wrap;
+  }
+  .find button {
+    flex: 1;
+  }
+  .numbers {
+    gap: 28px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}
