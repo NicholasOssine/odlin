@@ -1,6 +1,13 @@
 'use client';
 
-import { useCallback, useRef, useState, useSyncExternalStore } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 import { Moon, Search, Sun } from 'lucide-react';
 import { PlayerReport, type Report } from './report';
 
@@ -10,6 +17,26 @@ type Job = {
   message?: string;
   report?: Report;
 };
+type Saved = { id: string; username: string };
+
+function subscribeSaved(notify: () => void) {
+  window.addEventListener('storage', notify);
+  window.addEventListener('fairplay-saved', notify);
+  return () => {
+    window.removeEventListener('storage', notify);
+    window.removeEventListener('fairplay-saved', notify);
+  };
+}
+function savedSnapshot() {
+  try {
+    return localStorage.getItem('fairplay-reports') || '[]';
+  } catch {
+    return '[]';
+  }
+}
+function serverSnapshot() {
+  return '[]';
+}
 function delay(ms: number, signal: AbortSignal) {
   return new Promise<void>((resolve, reject) => {
     if (signal.aborted) {
@@ -100,6 +127,29 @@ export default function Home() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
+  const savedRaw = useSyncExternalStore(
+    subscribeSaved,
+    savedSnapshot,
+    serverSnapshot,
+  );
+  const saved = useMemo<Saved[]>(() => {
+    try {
+      const values = JSON.parse(savedRaw);
+      return Array.isArray(values)
+        ? values
+            .filter(
+              (x: Saved) =>
+                typeof x?.id === 'string' &&
+                /^[a-f0-9]{32}$/.test(x.id) &&
+                typeof x.username === 'string',
+            )
+            .map((x: Saved) => ({ id: x.id, username: x.username }))
+            .slice(0, 8)
+        : [];
+    } catch {
+      return [];
+    }
+  }, [savedRaw]);
   const controller = useRef<AbortController | null>(null);
   const analyze = useCallback(async (name: string) => {
     if (!name.trim()) throw new Error('Enter a Chess.com username.');
@@ -149,6 +199,34 @@ export default function Home() {
       if (controller.current === current) setBusy(false);
     }
   }, []);
+  const open = useCallback((id: string) => {
+    void request(`/api/analyses/${id}`)
+      .then((job: Job) => {
+        if (!job.report) throw new Error('That report is gone. Search again.');
+        setReport(job.report);
+        setUsername(job.report.username);
+        setError('');
+      })
+      .catch((e: Error) => setError(e.message));
+  }, []);
+  useEffect(() => {
+    const id = new URLSearchParams(location.search).get('report');
+    if (id && /^[a-f0-9]{32}$/.test(id)) open(id);
+    return () => controller.current?.abort();
+  }, [open]);
+  const save = (r: Report) => {
+    if (!r.report_id) return;
+    const entries = [
+      { id: r.report_id, username: r.username },
+      ...saved.filter((s) => s.id !== r.report_id),
+    ].slice(0, 8);
+    try {
+      localStorage.setItem('fairplay-reports', JSON.stringify(entries));
+      window.dispatchEvent(new Event('fairplay-saved'));
+    } catch {
+      setError('Browser storage is unavailable. Export keeps a copy instead.');
+    }
+  };
   const resting = !report && !busy;
   return (
     <main className="shell">
@@ -180,6 +258,28 @@ export default function Home() {
             {busy ? 'Reading' : 'Check'}
           </button>
         </form>
+        {resting && saved.length > 0 && (
+          <nav className="recent" aria-label="Saved accounts">
+            {saved.map((entry) => (
+              <button
+                key={entry.id}
+                type="button"
+                onClick={() => open(entry.id)}
+              >
+                {entry.username}
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={() => {
+                localStorage.removeItem('fairplay-reports');
+                window.dispatchEvent(new Event('fairplay-saved'));
+              }}
+            >
+              Clear
+            </button>
+          </nav>
+        )}
         {error && <p className="notice">{error}</p>}
       </div>
       <output className="sr-only" aria-live="polite">
@@ -197,6 +297,8 @@ export default function Home() {
         <PlayerReport
           key={report.report_id}
           report={report}
+          onSave={save}
+          isSaved={saved.some((entry) => entry.id === report.report_id)}
         />
       )}
       <p className="foot">
