@@ -214,6 +214,43 @@ export default function Home() {
     if (id && /^[a-f0-9]{32}$/.test(id)) open(id);
     return () => controller.current?.abort();
   }, [open]);
+  useEffect(() => {
+    const context = (
+      document as Document & {
+        modelContext?: {
+          registerTool: (tool: object, options: object) => void | Promise<void>;
+        };
+      }
+    ).modelContext;
+    if (!context?.registerTool) return;
+    const life = new AbortController();
+    try {
+      Promise.resolve(
+        context.registerTool(
+          {
+            name: 'analyze_player_history',
+            description:
+              'Fetch completed Chess.com history and display a local report; may return no rank if evidence or a trained model is unavailable.',
+            inputSchema: {
+              type: 'object',
+              properties: { username: { type: 'string' } },
+              required: ['username'],
+              additionalProperties: false,
+            },
+            annotations: { readOnlyHint: false, untrustedContentHint: true },
+            execute: async (input: unknown) => {
+              const value = input as { username?: unknown };
+              if (typeof value?.username !== 'string')
+                throw new Error('username is required');
+              return analyze(value.username);
+            },
+          },
+          { signal: life.signal },
+        ),
+      ).catch(() => {});
+    } catch {}
+    return () => life.abort();
+  }, [analyze]);
   const save = (r: Report) => {
     if (!r.report_id) return;
     const entries = [
