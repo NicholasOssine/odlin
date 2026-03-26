@@ -7,41 +7,32 @@
   </head>
   <body>
     <header>
-      Fairplay <span>/ lab</span><small>LOCAL HISTORY REVIEW</small>
+      <svg width="16" height="16" viewBox="0 0 18 18" aria-hidden="true">
+        <rect width="18" height="18" rx="2" fill="var(--panel)" />
+        <rect width="9" height="9" fill="var(--dim)" />
+        <rect x="9" y="9" width="9" height="9" fill="var(--dim)" /></svg
+      ><b>Fairplay</b><span>lab</span>
     </header>
     <main>
-      <h1>Explore completed history.</h1>
-      <p>
-        Open a Chess.com profile or enter an account. No live positions or game
-        controls are accessed.
-      </p>
       <form id="form">
-        <label for="username">Chess.com username</label
+        <label class="sr-only" for="username">Chess.com username</label
         ><input
           id="username"
+          placeholder="Chess.com username"
           required
           minlength="2"
           maxlength="50"
           pattern="[a-zA-Z0-9_-]+"
           autocomplete="off"
-        /><label for="pool">Time control</label
-        ><select id="pool">
-          <option value="rapid">Rapid</option>
-          <option value="blitz">Blitz</option></select
-        ><button id="submit" type="submit">Analyze history →</button>
+        /><button id="submit" type="submit">Check</button>
       </form>
       <section id="result" aria-live="polite" hidden>
-        <p id="message"></p>
         <strong id="score"></strong>
-        <p id="coverage"></p>
-        <a id="open" hidden target="_blank" rel="noreferrer"
-          >Open full report ↗</a
-        >
+        <p id="word"></p>
+        <p id="message"></p>
+        <a id="open" hidden target="_blank" rel="noreferrer">Full report</a>
       </section>
-      <footer>
-        Percentiles are reference ranks, not cheating probabilities. Automatic
-        pairing detection is not part of this version.
-      </footer>
+      <footer>A rank against unmarked accounts, not proof of cheating.</footer>
     </main>
     <script src="popup.js"></script>
   </body>
