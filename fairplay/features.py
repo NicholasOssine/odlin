@@ -315,6 +315,106 @@ def snapshot(history, pool="rapid", cutoff=None, max_games=50):
     }
 
 
+GAME_BASE = [
+    "median_seconds",
+    "log_time_mad",
+    "time_iqr_ratio",
+    "time_entropy",
+    "band_5_8_share",
+    "near_zero_share",
+    "scramble_share",
+    "time_branch_correlation",
+    "time_autocorrelation",
+    "forced_gap",
+    "recapture_gap",
+    "obvious_gap",
+    "pace_drift",
+    "result_residual",
+]
+GAME_RESIDUALS = [
+    "game_residual_mean",
+    "game_residual_abs_mean",
+    "game_residual_std",
+    "game_residual_q90",
+    "game_residual_tail_share",
+]
+GAME_FEATURES = GAME_BASE + GAME_RESIDUALS
+GAME_PHRASES = {
+    "median_seconds": "Typical move time",
+    "log_time_mad": "Even move times",
+    "time_iqr_ratio": "Narrow move-time spread",
+    "time_entropy": "Little timing variety",
+    "band_5_8_share": "Move times cluster in one window",
+    "near_zero_share": "Instant moves",
+    "scramble_share": "Low-clock scrambles",
+    "time_branch_correlation": "Time ignores position complexity",
+    "time_autocorrelation": "Repeating move-time rhythm",
+    "forced_gap": "No time saved on forced moves",
+    "recapture_gap": "No time saved on recaptures",
+    "obvious_gap": "Obvious moves take as long as hard ones",
+    "pace_drift": "Pace shifts through the game",
+    "result_residual": "Result beat expectation",
+    "game_residual_mean": "Off the expected pace",
+    "game_residual_abs_mean": "Consistently off pace",
+    "game_residual_std": "Erratic against the pace model",
+    "game_residual_q90": "Unusually slow moments",
+    "game_residual_tail_share": "Frequent timing outliers",
+}
+MIN_GAME_MOVES = 12
+
+
+def obvious(move):
+    return bool(
+        move.get("forced") or move.get("recapture") or move.get("check") or (move.get("branching") or 99) <= 3
+    )
+
+
+def game_features(game):
+    features = {name: None for name in GAME_BASE}
+    moves = game["moves"]
+    eligible = [m for m in moves if m["eligible"]]
+    if not moves:
+        return features
+    times = np.array([m["seconds"] for m in eligible])
+    if len(times):
+        counts, _ = np.histogram(times, bins=[0, 1, 2, 4, 8, 16, 32, 64, np.inf])
+        probabilities = counts[counts > 0] / len(times)
+        logs = np.log1p(times)
+        features.update(
+            median_seconds=median(times),
+            log_time_mad=median(abs(logs - np.median(logs))),
+            time_iqr_ratio=finite(
+                (np.percentile(times, 75) - np.percentile(times, 25)) / max(1, np.median(times))
+            ),
+            time_entropy=finite(-np.sum(probabilities * np.log2(probabilities))),
+            band_5_8_share=mean((times >= 5) & (times <= 8)),
+            time_branch_correlation=corr(logs, [m["branching"] for m in eligible]),
+            time_autocorrelation=corr(logs[:-1], logs[1:]),
+        )
+        half = len(times) // 2
+        if half >= 3:
+            first, second = median(times[:half]), median(times[half:])
+            features["pace_drift"] = finite(second / max(0.5, first))
+    features.update(
+        near_zero_share=mean([m["seconds"] <= 1 for m in moves]),
+        scramble_share=mean([m.get("clock_fraction", 1) <= 0.1 for m in moves]),
+    )
+    free = [m["seconds"] for m in eligible if not obvious(m)]
+    for name, subset in [
+        ("forced_gap", [m for m in moves if m.get("forced")]),
+        ("recapture_gap", [m for m in moves if m.get("recapture")]),
+        ("obvious_gap", [m for m in moves if obvious(m)]),
+    ]:
+        pair = (median(free), median([m["seconds"] for m in subset]))
+        features[name] = finite(pair[0] - pair[1]) if None not in pair else None
+    features["result_residual"] = finite(game["score"] - game["expected_score"]) if "score" in game else None
+    return features
+
+
+def game_eligibility(game):
+    return sum(m["eligible"] for m in game["moves"]) >= MIN_GAME_MOVES
+
+
 def score_eligibility(snap):
     c = snap["coverage"]
     return (
