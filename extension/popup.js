@@ -14,6 +14,14 @@ async function fetchJSON(path, options) {
   return data;
 }
 
+const WITHOUT_SCORE = {
+  model_not_trained: 'No model yet',
+  insufficient_data: 'Not enough games',
+  insufficient_reference: 'No peer group',
+  unsupported_pool: 'No model yet',
+  research_cohort_account: 'Held out for research',
+};
+
 async function displayJob(job, current) {
   const deadline = Date.now() + 90000;
   while (
@@ -21,25 +29,39 @@ async function displayJob(job, current) {
     generation === current &&
     Date.now() < deadline
   ) {
-    $('message').textContent =
-      'Reading public history… You can close this popup and return later.';
+    $('word').textContent = 'Reading games';
+    $('message').textContent = 'You can close this popup and come back.';
     await new Promise((resolve) => setTimeout(resolve, 1500));
     job = await fetchJSON('/analyses/' + job.job_id);
   }
   if (generation !== current) return;
   if (job.status === 'error') throw new Error(job.message);
   if (!job.report) {
-    $('message').textContent =
-      'Still collecting. Reopen the popup later to resume.';
+    $('word').textContent = 'Still reading';
+    $('message').textContent = 'Reopen the popup to pick it up.';
     return;
   }
   const r = job.report,
     s = r.scoring;
+  $('score').textContent = s.score === null ? '—' : Math.round(s.score);
+  $('score').dataset.tone =
+    s.score === null
+      ? 'none'
+      : s.score >= 95
+        ? 'high'
+        : s.score >= 75
+          ? 'watch'
+          : 'good';
+  $('word').textContent =
+    s.score === null
+      ? WITHOUT_SCORE[s.state] || 'No rank'
+      : s.score >= 95
+        ? 'Highly unusual'
+        : s.score >= 75
+          ? 'Unusual'
+          : 'Typical';
   $('message').textContent =
-    `${r.username} · ${r.pool} · ${s.score === null ? s.state.replaceAll('_', ' ') : 'Experimental reference percentile'}`;
-  $('score').textContent = s.score === null ? 'No score' : `${s.score} / 100`;
-  $('coverage').textContent =
-    `${r.coverage.games} games · ${r.coverage.eligible_clock_moves} usable clock observations. Data before ${new Date(r.feature_cutoff_at * 1000).toLocaleDateString()}.`;
+    `${r.username}, ${r.coverage.games} rated ${r.pool} games`;
   $('open').href =
     'http://127.0.0.1:3000/?report=' + encodeURIComponent(job.job_id);
   $('open').hidden = false;
@@ -51,22 +73,22 @@ $('form').addEventListener('submit', async (e) => {
   $('submit').disabled = true;
   $('result').hidden = false;
   $('score').textContent = '';
-  $('coverage').textContent = '';
   $('open').hidden = true;
-  $('message').textContent = 'Connecting to the local service…';
+  $('word').textContent = 'Connecting';
+  $('message').textContent = '';
   try {
-    const username = $('username').value.trim(),
-      pool = $('pool').value;
+    const username = $('username').value.trim();
     const job = await fetchJSON('/analyses', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ username, pool }),
+      body: JSON.stringify({ username }),
     });
     await chrome.storage.local.set({
-      pending: { job_id: job.job_id, username, pool },
+      pending: { job_id: job.job_id, username },
     });
     await displayJob(job, current);
   } catch (e) {
+    $('word').textContent = 'Not read';
     $('message').textContent =
       e.message || 'Start the local Fairplay Lab service, then retry.';
   } finally {
@@ -93,19 +115,18 @@ $('form').addEventListener('submit', async (e) => {
   ) {
     const current = ++generation;
     $('username').value = pending.username;
-    $('pool').value = pending.pool;
     $('result').hidden = false;
     $('submit').disabled = true;
     try {
       await displayJob(await fetchJSON('/analyses/' + pending.job_id), current);
     } catch {
-      $('message').textContent =
-        'Previous report unavailable. Start the local service and analyze again.';
+      $('word').textContent = 'Not read';
+      $('message').textContent = 'Start the local service and check again.';
     } finally {
       $('submit').disabled = false;
     }
   }
 })().catch(() => {
   $('result').hidden = false;
-  $('message').textContent = 'Enter a username to review its public history.';
+  $('message').textContent = 'Enter a username to read its public history.';
 });
