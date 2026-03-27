@@ -3,6 +3,8 @@ from __future__ import annotations
 import re
 from urllib.parse import urlparse
 
+from .chesscom import PublicSource, SourceError
+
 BASE = "https://lichess.org"
 POOLS = {"blitz", "rapid"}
 
@@ -70,3 +72,61 @@ def as_common(raw, fallback_speed=None):
         "black": sides["black"],
         "pgn": raw.get("pgn") or "",
     }
+
+
+class Lichess(PublicSource):
+    base = BASE
+    platform = "lichess"
+
+    def profile(self, username, refresh=False):
+        raw = self.get(f"/api/user/{username}", refresh=refresh)
+        if raw.get("closed") and not raw.get("tosViolation"):
+            status = "closed"
+        elif raw.get("tosViolation"):
+            status = "closed:fair_play_violations"
+        else:
+            status = "basic"
+        return {
+            "username": raw.get("username") or username,
+            "player_id": raw.get("id") or username,
+            "joined": (raw.get("createdAt") or 0) / 1000 or None,
+            "status": status,
+            "title": raw.get("title"),
+        }
+
+    def history(self, username: str, months=3, refresh=False, target_pool=None, target_games=50):
+        username = normalize_username(username)
+        profile = self.profile(username, refresh=refresh)
+        params = {
+            "max": str(min(300, (target_games + 30) * 2)),
+            "rated": "true",
+            "perfType": target_pool or "blitz,rapid",
+            "clocks": "true",
+            "pgnInJson": "true",
+            "sort": "dateDesc",
+        }
+        exported = self.get(
+            f"/api/games/user/{username}", params=params, ttl=3600, refresh=refresh, lines=True
+        )
+        games = [common for common in (as_common(raw) for raw in exported) if common]
+        return {
+            "platform": self.platform,
+            "profile": profile,
+            "games": games,
+            "observations": self.observations.copy(),
+            "archives_requested": 1,
+        }
+
+    def game(self, identity: str, refresh=False):
+        raw = self.get(
+            f"/game/export/{game_id(identity)}",
+            params={"clocks": "true", "evals": "false", "pgnInJson": "true"},
+            ttl=7 * 86400,
+            refresh=refresh,
+        )
+        common = as_common(raw)
+        if not common:
+            raise SourceError(
+                "Only rated standard blitz and rapid games with clocks can be analyzed.", "unsupported_game"
+            )
+        return common
