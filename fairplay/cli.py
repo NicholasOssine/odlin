@@ -7,8 +7,9 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .chesscom import ChessCom, SourceError, normalize_username
+from .chesscom import ChessCom, SourceError
 from .features import snapshot
+from .lichess import Lichess, normalize_username
 from .ml import Scorer, active_scorer, band, label, train
 from .reports import build_report
 from .storage import ARTIFACTS, DATA, read_json, write_json
@@ -138,6 +139,7 @@ def main():
     inspect = sub.add_parser("inspect", help="Analyze one real account; abstain without a trained model")
     inspect.add_argument("username")
     inspect.add_argument("--pool", choices=["rapid", "blitz"], default="rapid")
+    inspect.add_argument("--platform", choices=["chess.com", "lichess"], default="chess.com")
     inspect.add_argument("--output", type=Path, default=DATA / "latest-report.json")
     crawl = sub.add_parser("discover", help="Find historical opponents and measure public closure yield")
     crawl.add_argument("--seeds", required=True, type=Path)
@@ -148,6 +150,7 @@ def main():
     collection = sub.add_parser("collect", help="Create resumable account snapshots from a username file")
     collection.add_argument("--usernames", required=True, type=Path)
     collection.add_argument("--pool", choices=["rapid", "blitz"], default="rapid")
+    collection.add_argument("--platform", choices=["chess.com", "lichess"], default="chess.com")
     collection.add_argument("--limit", type=int, default=100)
     collection.add_argument("--months-ago", type=int, choices=range(0, 15), default=0)
     collection.add_argument("--refresh", action="store_true")
@@ -157,6 +160,7 @@ def main():
     )
     fitting.add_argument("--dataset", type=Path, default=DATA / "snapshots")
     fitting.add_argument("--pool", choices=["rapid", "blitz"], default="rapid")
+    fitting.add_argument("--platform", choices=["chess.com", "lichess"], default="chess.com")
     fitting.add_argument("--version", default=datetime.now(timezone.utc).strftime("research-%Y%m%d-%H%M%S"))
     fitting.add_argument(
         "--temporal-boundaries",
@@ -176,8 +180,9 @@ def main():
     args = parser.parse_args()
     try:
         if args.command == "inspect":
-            snap = snapshot(ChessCom().history(args.username), args.pool)
-            report = build_report(snap, active_scorer(args.pool))
+            source = Lichess if args.platform == "lichess" else ChessCom
+            snap = snapshot(source().history(args.username), args.pool)
+            report = build_report(snap, active_scorer(args.pool, args.platform))
             write_json(args.output, report)
             print(
                 json.dumps(
@@ -221,7 +226,7 @@ def main():
             )
             if temporal and not temporal[0] < temporal[1] < temporal[2]:
                 raise ValueError("Temporal boundaries must be increasing")
-            card = train(rows, output, args.pool, temporal)
+            card = train(rows, output, args.pool, temporal, args.platform)
             print(
                 json.dumps(
                     {k: card[k] for k in ["version", "classifier", "test", "timing_seconds", "limitations"]},
@@ -233,7 +238,10 @@ def main():
             if directory.parent != ARTIFACTS.resolve():
                 raise ValueError("Invalid model version")
             scorer = Scorer(directory)
-            write_json(ARTIFACTS / f"active-{scorer.card['pool']}.json", {"version": args.version})
+            write_json(
+                ARTIFACTS / f"active-{scorer.card.get('platform', 'chess.com')}-{scorer.card['pool']}.json",
+                {"version": args.version},
+            )
             print("Activated for local research. This does not establish public-release validation.")
     except (ValueError, SourceError, FileNotFoundError, TimeoutError, FileExistsError) as exc:
         print(str(exc), file=sys.stderr)

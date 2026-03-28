@@ -18,6 +18,7 @@ from .features import (
     FEATURE_VERSION,
     FEATURES,
     GAME_FEATURES,
+    GAME_PHRASES,
     GAME_RESIDUALS,
     GROUPS,
     RESIDUAL_FEATURES,
@@ -503,6 +504,14 @@ class Scorer:
             else None
         )
         self.logistic = read_json(directory / "logistic.json") if not self.boost else None
+        self.game_card = self.card.get("game_model")
+        self.game = (
+            lgb.Booster(model_file=str(directory / "game-classifier.txt"))
+            if self.game_card and (directory / "game-classifier.txt").exists()
+            else None
+        )
+        self.platform = self.card.get("platform", "chess.com")
+        self.pool = self.card["pool"]
 
     def score(self, snap):
         result = {
@@ -515,7 +524,7 @@ class Scorer:
         }
         if not score_eligibility(snap):
             return result
-        if snap["pool"] != self.card["pool"]:
+        if snap["pool"] != self.pool or snap.get("platform", "chess.com") != self.platform:
             return dict(result, state="unsupported_pool")
         if snap["account_id"] in self.card["training_accounts"]:
             return dict(result, state="research_cohort_account")
@@ -554,9 +563,50 @@ class Scorer:
         )
         return result
 
+    def score_game(self, game):
+        result = {
+            "score": None,
+            "state": "insufficient_data",
+            "model_version": self.card["version"],
+            "reference_count": 0,
+            "contributions": [],
+        }
+        if not game_eligibility(game):
+            return result
+        if not self.game:
+            return dict(result, state="model_not_trained")
+        reference = self.game_card["reference"]
+        result["reference_count"] = len(reference)
+        if len(reference) < self.game_card["minimum_reference"]:
+            return dict(result, state="insufficient_reference")
+        row = game_residual_features(game, self.norm, self.card["norm_scale"])
+        contributions = self.game.predict(game_matrix([row]), pred_contrib=True, num_threads=2)[0]
+        margin = float(sum(contributions))
+        result.update(
+            score=round(percentile(margin, reference), 1),
+            score_interval_95=percentile_interval(margin, reference),
+            state="experimental",
+            margin=margin,
+            reference_distribution=reference_spread(margin, reference),
+            contributions=sorted(
+                [
+                    {
+                        "feature": name,
+                        "label": GAME_PHRASES.get(name, name.replace("_", " ")),
+                        "value": row.get(name),
+                        "contribution": float(c),
+                    }
+                    for name, c in zip(GAME_FEATURES, contributions[:-1])
+                ],
+                key=lambda v: abs(v["contribution"]),
+                reverse=True,
+            )[:6],
+        )
+        return result
 
-def active_scorer(pool, artifacts=ARTIFACTS):
-    active = read_json(artifacts / f"active-{pool}.json")
+
+def active_scorer(pool, platform="chess.com", artifacts=ARTIFACTS):
+    active = read_json(artifacts / f"active-{platform}-{pool}.json")
     if not active:
         return None
     directory = (artifacts / active["version"]).resolve()
