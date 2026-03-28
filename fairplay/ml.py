@@ -188,10 +188,22 @@ def summary_metrics(y, margins, thresholds=None):
         result["operating_points"] = {}
         for target, threshold in thresholds.items():
             flagged = margins > threshold
+            positives, controls = flagged[y == 1], flagged[y == 0]
+
+            def wilson(values):
+                if not len(values):
+                    return None
+                n, successes, z = len(values), int(np.sum(values)), 1.959963984540054
+                center = (successes + z * z / 2) / (n + z * z)
+                half = z * np.sqrt(successes * (n - successes) / n + z * z / 4) / (n + z * z)
+                return [float(max(0, center - half)), float(min(1, center + half))]
+
             result["operating_points"][target] = {
                 "threshold": threshold,
-                "recall": float(np.mean(flagged[y == 1])) if np.any(y == 1) else None,
-                "unmarked_flag_rate": float(np.mean(flagged[y == 0])) if np.any(y == 0) else None,
+                "recall": float(np.mean(positives)) if len(positives) else None,
+                "recall_wilson_95": wilson(positives),
+                "unmarked_flag_rate": float(np.mean(controls)) if len(controls) else None,
+                "unmarked_flag_rate_wilson_95": wilson(controls),
             }
     return result
 
@@ -202,7 +214,17 @@ def partition(snaps, seed=42, temporal=None):
         raise ValueError(
             "Use one snapshot per account and pool. Duplicate account identities would leak across splits."
         )
-    if temporal:
+    planned = [s.get("cohort_role") for s in snaps]
+    if all(role in {"train", "validation", "reference", "test"} for role in planned):
+        parts = {
+            name: [s for s in snaps if s["cohort_role"] == name]
+            for name in ["train", "validation", "reference", "test"]
+        }
+    elif any(planned):
+        raise ValueError(
+            "Cohort roles must be present and valid for every eligible account, or absent for every account."
+        )
+    elif temporal:
         a, b, c = temporal
         parts = {"train": [], "validation": [], "reference": [], "test": []}
         for s in snaps:
@@ -235,12 +257,13 @@ def partition(snaps, seed=42, temporal=None):
     return parts
 
 
-def train(snaps, output: Path, pool="rapid", temporal=None):
+def train(snaps, output: Path, pool="rapid", temporal=None, platform="chess.com"):
     started = time.perf_counter()
     eligible = [
         s
         for s in snaps
         if s["pool"] == pool
+        and s.get("platform", "chess.com") == platform
         and s.get("feature_version") == FEATURE_VERSION
         and label(s) is not None
         and score_eligibility(s)
@@ -358,7 +381,52 @@ def train(snaps, output: Path, pool="rapid", temporal=None):
         candidate.fit(x_train[:, columns], ys["train"])
         p = candidate.decision_function(scaler.transform(imputer.transform(xs["test"]))[:, columns])
         ablations[name] = summary_metrics(ys["test"], p)
+    game_train, game_train_y = game_rows(rows["train"], norm_booster, scale)
+    game_validation, game_validation_y = game_rows(parts["validation"], norm_booster, scale)
+    game_reference_rows, game_reference_y = game_rows(parts["reference"], norm_booster, scale)
+    game_test, game_test_y = game_rows(parts["test"], norm_booster, scale)
+    game_card = None
+    if len(set(game_train_y)) == 2 and len(set(game_validation_y)) == 2 and len(game_train) >= 500:
+        game_model = lgb.LGBMClassifier(
+            n_estimators=200,
+            num_leaves=7,
+            max_depth=3,
+            min_child_samples=40,
+            reg_lambda=5,
+            class_weight="balanced",
+            n_jobs=2,
+            verbosity=-1,
+            random_state=42,
+        )
+        game_model.fit(
+            game_matrix(game_train),
+            game_train_y,
+            eval_set=[(game_matrix(game_validation), game_validation_y)],
+            callbacks=[lgb.early_stopping(20, verbose=False)],
+        )
+        game_booster = game_model.booster_
+        reference_margins = game_booster.predict(
+            game_matrix(game_reference_rows), raw_score=True, num_threads=2
+        )[game_reference_y == 0]
+        if len(reference_margins) > MAX_GAME_REFERENCE:
+            reference_margins = reference_margins[
+                np.linspace(0, len(reference_margins) - 1, MAX_GAME_REFERENCE).astype(int)
+            ]
+        game_test_margins = game_booster.predict(game_matrix(game_test), raw_score=True, num_threads=2)
+        game_card = {
+            "reference": [float(m) for m in reference_margins],
+            "minimum_reference": MIN_GAME_REFERENCE,
+            "training_games": len(game_train),
+            "validation": summary_metrics(
+                game_validation_y,
+                game_booster.predict(game_matrix(game_validation), raw_score=True, num_threads=2),
+            ),
+            "test": summary_metrics(game_test_y, game_test_margins),
+            "label_basis": "every game inherits its account's public status; individual games are not labelled",
+        }
     output.mkdir(parents=True, exist_ok=False)
+    if game_card:
+        game_booster.save_model(str(output / "game-classifier.txt"))
     norm_booster.save_model(str(output / "norm.txt"))
     if winner == "lightgbm":
         boost.booster_.save_model(str(output / "classifier.txt"))
@@ -383,6 +451,8 @@ def train(snaps, output: Path, pool="rapid", temporal=None):
         "version": output.name,
         "feature_version": FEATURE_VERSION,
         "pool": pool,
+        "platform": platform,
+        "game_model": game_card,
         "classifier": winner,
         "norm_scale": scale,
         "reference": reference,
