@@ -285,7 +285,7 @@ def snapshot(history, pool="rapid", cutoff=None, max_games=50):
     return {
         "username": username,
         "account_id": str(profile.get("player_id", username)),
-        "platform": "chess.com",
+        "platform": history.get("platform", "chess.com"),
         "pool": pool,
         "feature_version": FEATURE_VERSION,
         "feature_cutoff_at": cutoff,
@@ -409,6 +409,26 @@ def game_features(game):
         features[name] = finite(pair[0] - pair[1]) if None not in pair else None
     features["result_residual"] = finite(game["score"] - game["expected_score"]) if "score" in game else None
     return features
+
+
+def move_rows(game):
+    rows = []
+    for move in game["moves"]:
+        rows.append(
+            {
+                "ply": move["ply"],
+                "seconds": move["seconds"],
+                "branching": move.get("branching"),
+                "obvious": obvious(move),
+                "forced": bool(move.get("forced")),
+                "recapture": bool(move.get("recapture")),
+                "check": bool(move.get("check")),
+                "capture": bool(move.get("capture")),
+                "eligible": bool(move.get("eligible")),
+                "clock_fraction": move.get("clock_fraction"),
+            }
+        )
+    return rows
 
 
 def game_eligibility(game):
