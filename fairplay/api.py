@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field
 
 from .chesscom import ChessCom, SourceError, normalize_username
 from .features import snapshot
+from .gamelab import build_game_report, engine_path, load_game, platform_of
 from .lichess import Lichess
 from .lichess import normalize_username as normalize_lichess
 from .ml import active_scorer
@@ -78,6 +79,12 @@ class AnalysisRequest(BaseModel):
     platform: Literal["chess.com", "lichess"] = "chess.com"
 
 
+class GameRequest(BaseModel):
+    url: str = Field(min_length=6, max_length=300)
+    username: str | None = Field(default=None, max_length=150)
+    engine: bool = False
+
+
 def model_status(pool, platform="chess.com"):
     active = read_json(ARTIFACTS / f"active-{platform}-{pool}.json")
     return active["version"] if active else None
@@ -85,7 +92,8 @@ def model_status(pool, platform="chess.com"):
 
 @app.get("/api/health")
 def health():
-    return {"status": "ok", "local_only": True, "models": {p: model_status(p) for p in POOLS}}
+    models = {platform: {pool: model_status(pool, platform) for pool in POOLS} for platform in PLATFORMS}
+    return {"status": "ok", "local_only": True, "models": models, "engine": bool(engine_path())}
 
 
 def account_report(history, pool=None, platform="chess.com"):
@@ -178,6 +186,100 @@ def analyze(payload: AnalysisRequest):
     return JSONResponse({"job_id": job_id, "status": "pending"}, status_code=202)
 
 
+def run_game_job(job_id, url, username, engine):
+    path = DATA / "jobs" / f"{job_id}.json"
+    try:
+        write_json(
+            path,
+            {
+                "job_id": job_id,
+                "status": "pending",
+                "message": "Reading the game…",
+                "created_at": time.time(),
+            },
+        )
+        platform, raw, _ = load_game(url, username or None)
+        pool = raw.get("time_class")
+        report = build_game_report(
+            raw, platform, scorers=active_scorer(pool, platform) if pool in POOLS else None, engine=engine
+        )
+        report["report_id"] = job_id
+        write_json(path, {"job_id": job_id, "status": "ready", "report": report, "created_at": time.time()})
+    except SourceError as exc:
+        write_json(
+            path,
+            {
+                "job_id": job_id,
+                "status": "error",
+                "code": exc.code,
+                "message": str(exc),
+                "created_at": time.time(),
+            },
+        )
+    except ValueError as exc:
+        write_json(
+            path,
+            {
+                "job_id": job_id,
+                "status": "error",
+                "code": "invalid_url",
+                "message": str(exc),
+                "created_at": time.time(),
+            },
+        )
+    except Exception:
+        logger.exception("Game analysis failed for job %s", job_id)
+        write_json(
+            path,
+            {
+                "job_id": job_id,
+                "status": "error",
+                "code": "analysis_failed",
+                "message": "The game could not be analyzed. Check the local service log and retry.",
+                "created_at": time.time(),
+            },
+        )
+    finally:
+        with app.state.lock:
+            app.state.pending.discard(job_id)
+
+
+@app.post("/api/games")
+def analyze_game(payload: GameRequest):
+    try:
+        platform = platform_of(payload.url)
+        username = normalize_username(payload.username) if payload.username else ""
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    key = ":".join(
+        [
+            platform,
+            payload.url.strip(),
+            username,
+            "engine" if payload.engine else "quiet",
+            *(str(model_status(p, platform)) for p in POOLS),
+            "g1",
+        ]
+    )
+    job_id = hashlib.sha256(key.encode()).hexdigest()[:32]
+    with app.state.lock:
+        cached = read_json(DATA / "jobs" / f"{job_id}.json")
+        if cached and cached["status"] == "ready" and time.time() - cached["created_at"] < 86400:
+            return cached
+        if job_id in app.state.pending:
+            return JSONResponse({"job_id": job_id, "status": "pending"}, status_code=202)
+        if len(app.state.pending) >= 8:
+            raise HTTPException(429, "Local analysis queue is full. Retry shortly.")
+        app.state.pending.add(job_id)
+        write_json(
+            DATA / "jobs" / f"{job_id}.json",
+            {"job_id": job_id, "status": "pending", "created_at": time.time()},
+        )
+        app.state.executor.submit(run_game_job, job_id, payload.url.strip(), username, payload.engine)
+    return JSONResponse({"job_id": job_id, "status": "pending"}, status_code=202)
+
+
+@app.get("/api/games/{job_id}")
 @app.get("/api/analyses/{job_id}")
 def job(job_id: str):
     import re
