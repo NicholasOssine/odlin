@@ -17,12 +17,16 @@ from pydantic import BaseModel, Field
 
 from .chesscom import ChessCom, SourceError, normalize_username
 from .features import snapshot
+from .lichess import Lichess
+from .lichess import normalize_username as normalize_lichess
 from .ml import active_scorer
 from .reports import build_report, pool_rank, pool_summary
 from .storage import ARTIFACTS, DATA, read_json, write_json
 
 logger = logging.getLogger(__name__)
 POOLS = ["rapid", "blitz"]
+PLATFORMS = ["chess.com", "lichess"]
+SOURCES = {"chess.com": ChessCom, "lichess": Lichess}
 
 
 @asynccontextmanager
@@ -71,10 +75,11 @@ async def local_requests(request: Request, call_next):
 class AnalysisRequest(BaseModel):
     username: str = Field(min_length=2, max_length=150)
     pool: Literal["rapid", "blitz"] | None = None
+    platform: Literal["chess.com", "lichess"] = "chess.com"
 
 
-def model_status(pool):
-    active = read_json(ARTIFACTS / f"active-{pool}.json")
+def model_status(pool, platform="chess.com"):
+    active = read_json(ARTIFACTS / f"active-{platform}-{pool}.json")
     return active["version"] if active else None
 
 
@@ -83,9 +88,9 @@ def health():
     return {"status": "ok", "local_only": True, "models": {p: model_status(p) for p in POOLS}}
 
 
-def account_report(history, pool=None):
+def account_report(history, pool=None, platform="chess.com"):
     built = [
-        build_report(snapshot(history, candidate), active_scorer(candidate))
+        build_report(snapshot(history, candidate), active_scorer(candidate, platform))
         for candidate in ([pool] if pool else POOLS)
     ]
     report = max(built, key=pool_rank)
@@ -93,7 +98,7 @@ def account_report(history, pool=None):
     return report
 
 
-def run_job(job_id, username, pool):
+def run_job(job_id, username, pool, platform):
     path = DATA / "jobs" / f"{job_id}.json"
     try:
         write_json(
@@ -105,7 +110,7 @@ def run_job(job_id, username, pool):
                 "created_at": time.time(),
             },
         )
-        report = account_report(ChessCom().history(username), pool)
+        report = account_report(SOURCES[platform]().history(username), pool, platform)
         report["report_id"] = job_id
         write_json(path, {"job_id": job_id, "status": "ready", "report": report, "created_at": time.time()})
     except SourceError as exc:
@@ -139,10 +144,22 @@ def run_job(job_id, username, pool):
 @app.post("/api/analyses")
 def analyze(payload: AnalysisRequest):
     try:
-        username = normalize_username(payload.username)
+        username = (
+            normalize_lichess(payload.username)
+            if payload.platform == "lichess"
+            else normalize_username(payload.username)
+        )
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
-    key = ":".join([username, payload.pool or "auto", *(str(model_status(p)) for p in POOLS), "v2"])
+    key = ":".join(
+        [
+            payload.platform,
+            username,
+            payload.pool or "auto",
+            *(str(model_status(p, payload.platform)) for p in POOLS),
+            "v3",
+        ]
+    )
     job_id = hashlib.sha256(key.encode()).hexdigest()[:32]
     with app.state.lock:
         cached = read_json(DATA / "jobs" / f"{job_id}.json")
@@ -157,7 +174,7 @@ def analyze(payload: AnalysisRequest):
             DATA / "jobs" / f"{job_id}.json",
             {"job_id": job_id, "status": "pending", "created_at": time.time()},
         )
-        app.state.executor.submit(run_job, job_id, username, payload.pool)
+        app.state.executor.submit(run_job, job_id, username, payload.pool, payload.platform)
     return JSONResponse({"job_id": job_id, "status": "pending"}, status_code=202)
 
 
