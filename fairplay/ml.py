@@ -13,10 +13,23 @@ from sklearn.metrics import average_precision_score, roc_auc_score
 from sklearn.model_selection import train_test_split
 from sklearn.preprocessing import StandardScaler
 
-from .features import CONTEXT, FEATURE_VERSION, FEATURES, GROUPS, RESIDUAL_FEATURES, score_eligibility
+from .features import (
+    CONTEXT,
+    FEATURE_VERSION,
+    FEATURES,
+    GAME_FEATURES,
+    GAME_RESIDUALS,
+    GROUPS,
+    RESIDUAL_FEATURES,
+    game_eligibility,
+    game_features,
+    score_eligibility,
+)
 from .storage import ARTIFACTS, read_json, write_json
 
 MIN_REFERENCE = 100
+MIN_GAME_REFERENCE = 500
+MAX_GAME_REFERENCE = 4000
 
 
 def band(rating):
@@ -85,6 +98,50 @@ def game_residuals(snap, norm, scale):
         means.append(float(np.mean(values[offset : offset + count])) if count else None)
         offset += count
     return values.tolist(), means
+
+
+def game_matrix(rows):
+    return np.array(
+        [[row.get(k) if row.get(k) is not None else np.nan for k in GAME_FEATURES] for row in rows],
+        dtype=float,
+    )
+
+
+def game_residual_features(game, norm, scale):
+    features = game_features(game)
+    features.update({name: None for name in GAME_RESIDUALS})
+    moves = [m for m in game["moves"] if m["eligible"]]
+    if moves:
+        values = (
+            np.log1p([m["seconds"] for m in moves]) - norm.predict(context_matrix(moves), num_threads=2)
+        ) / scale
+        features.update(
+            {
+                name: float(v)
+                for name, v in zip(
+                    GAME_RESIDUALS,
+                    [
+                        np.mean(values),
+                        np.mean(abs(values)),
+                        np.std(values),
+                        np.quantile(values, 0.9),
+                        np.mean(abs(values) > 2),
+                    ],
+                )
+            }
+        )
+    return features
+
+
+def game_rows(snaps, norm, scale):
+    rows, labels = [], []
+    for snap in snaps:
+        outcome = label(snap)
+        for game in snap["games"]:
+            if game_eligibility(game):
+                rows.append(game_residual_features(game, norm, scale))
+                labels.append(outcome)
+    return rows, np.array(labels)
 
 
 def residual_features(snap, norm, scale):
