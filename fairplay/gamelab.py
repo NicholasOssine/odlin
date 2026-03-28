@@ -12,6 +12,7 @@ import chess.engine
 import chess.pgn
 
 from .chesscom import ChessCom, SourceError
+from .features import game_eligibility, game_features, move_rows, parse_game
 from .lichess import Lichess
 from .storage import DATA, read_json
 
@@ -118,4 +119,78 @@ def engine_review(raw, username, path=None, plies=ENGINE_PLIES, budget=ENGINE_BU
         "mean_loss": sum(losses) / len(losses),
         "clean_share": sum(1 for value in losses if value <= 10) / len(losses),
         "moves": results,
+    }
+
+
+def analyze_side(raw, username, scorer=None, engine=False):
+    game = parse_game(raw, username)
+    if not game:
+        return None
+    side = {
+        "username": username,
+        "rating": game["rating"],
+        "opponent": game["opponent"],
+        "opponent_rating": game["opponent_rating"],
+        "score": game["score"],
+        "expected_score": game["expected_score"],
+        "time_control": game["time_control"],
+        "median_seconds": game["median_seconds"],
+        "moves": move_rows(game),
+        "features": game_features(game),
+        "timed_moves": sum(m["eligible"] for m in game["moves"]),
+        "eligible": game_eligibility(game),
+        "scoring": scorer.score_game(game)
+        if scorer
+        else {
+            "score": None,
+            "state": "model_not_trained" if game_eligibility(game) else "insufficient_data",
+            "model_version": None,
+            "reference_count": 0,
+            "contributions": [],
+        },
+    }
+    side["engine"] = engine_review(raw, username) if engine else None
+    return side
+
+
+def build_game_report(raw, platform, scorers=None, engine=False):
+    names = {colour: str(raw.get(colour, {}).get("username", "")) for colour in ("white", "black")}
+    if not names["white"] or not names["black"]:
+        raise SourceError("This game is missing player names.", "unsupported_game")
+    pool = raw.get("time_class")
+    scorer = (scorers or {}).get(pool) if isinstance(scorers, dict) else scorers
+    sides = {}
+    for colour, name in names.items():
+        side = analyze_side(raw, name.lower(), scorer=scorer, engine=engine)
+        if side:
+            side["colour"] = colour
+            sides[colour] = side
+    if not sides:
+        raise SourceError("This game could not be replayed with clock data.", "unsupported_game")
+    ranked = sorted(
+        sides.values(),
+        key=lambda s: (s["scoring"]["score"] is not None, s["scoring"]["score"] or 0, s["timed_moves"]),
+        reverse=True,
+    )
+    return {
+        "platform": platform,
+        "url": raw.get("url", ""),
+        "id": str(raw.get("uuid") or raw.get("url", "")),
+        "pool": pool,
+        "time_control": next(iter(sides.values()))["time_control"],
+        "end_time": raw.get("end_time"),
+        "players": {
+            colour: {"username": names[colour], "rating": (sides.get(colour) or {}).get("rating")}
+            for colour in names
+        },
+        "sides": sides,
+        "selected": ranked[0]["colour"],
+        "engine_available": bool(engine_path()),
+        "generated_at": time.time(),
+        "limitations": [
+            "One game is a small sample: a single unusual game is common in ordinary play.",
+            "Move times are reconstructed from published clocks, not measured directly.",
+            "Obvious moves are marked from legal-move counts, captures and checks; that is a heuristic, not a difficulty model.",
+            "Games inherit their account's public status during training, so the model learns what games from flagged accounts look like, not which game was assisted.",
+        ],
     }
