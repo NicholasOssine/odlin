@@ -1,5 +1,9 @@
 'use client';
 
+import Link from 'next/link';
+import { Moon, Sun } from 'lucide-react';
+import { useSyncExternalStore } from 'react';
+
 export type Spread = {
   counts: number[];
   min: number;
@@ -122,4 +126,116 @@ export async function fetchJob<T>(path: string): Promise<T> {
   const job = await ask<T>(path, {});
   if (!job.report) throw new Error('That report is gone. Search again.');
   return job.report;
+}
+
+export function Hundred({ score, of }: { score: number; of: string }) {
+  const here = Math.min(100, Math.max(1, Math.ceil(score)));
+  return (
+    <div
+      className="hundred"
+      role="img"
+      aria-label={`Ranks above ${Math.floor(score)} of every 100 ${of}`}
+    >
+      {Array.from({ length: 100 }, (_, index) => {
+        const cell = 100 - index;
+        return (
+          <i
+            key={cell}
+            className={cell === here ? 'here' : cell < here ? 'below' : ''}
+          />
+        );
+      })}
+    </div>
+  );
+}
+
+export function Distribution({ data, of }: { data: Spread; of: string }) {
+  const peak = Math.max(1, ...data.counts);
+  const span = data.max - data.min;
+  const at =
+    span > 0
+      ? Math.min(100, Math.max(0, ((data.margin - data.min) / span) * 100))
+      : 50;
+  return (
+    <>
+      <div
+        className="spread"
+        role="img"
+        aria-label={`Reference ${of} by model response; this one sits ${num(data.z, 1)} standard deviations from their mean`}
+      >
+        {data.counts.map((count, index) => (
+          <i key={index} style={{ height: `${(count / peak) * 100}%` }} />
+        ))}
+        <b style={{ left: `${at}%` }} />
+      </div>
+      <p className="spread-foot">
+        <span>{of}</span>
+        <b>
+          {data.z !== null && data.z > 0 ? '+' : ''}
+          {num(data.z, 1)}σ
+        </b>
+      </p>
+    </>
+  );
+}
+
+function subscribeTheme(notify: () => void) {
+  window.addEventListener('fairplay-theme', notify);
+  return () => window.removeEventListener('fairplay-theme', notify);
+}
+function themeSnapshot() {
+  return document.documentElement.dataset.theme === 'light' ? 'light' : 'dark';
+}
+function serverTheme() {
+  return 'dark' as const;
+}
+
+export function Theme() {
+  const theme = useSyncExternalStore(
+    subscribeTheme,
+    themeSnapshot,
+    serverTheme,
+  );
+  const flip = () => {
+    const next = theme === 'dark' ? 'light' : 'dark';
+    document.documentElement.dataset.theme = next;
+    try {
+      localStorage.setItem('fairplay-theme', next);
+    } catch {}
+    window.dispatchEvent(new Event('fairplay-theme'));
+  };
+  return (
+    <button
+      type="button"
+      className="theme"
+      onClick={flip}
+      aria-label={theme === 'dark' ? 'Switch to light' : 'Switch to dark'}
+    >
+      {theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}
+    </button>
+  );
+}
+
+export function Bar({ here }: { here: 'account' | 'game' }) {
+  return (
+    <header className="bar">
+      <span className="mark">
+        <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true">
+          <rect width="18" height="18" rx="2" fill="var(--raised)" />
+          <rect width="9" height="9" fill="var(--dim)" />
+          <rect x="9" y="9" width="9" height="9" fill="var(--dim)" />
+        </svg>
+        <b>Fairplay</b>
+      </span>
+      <nav className="tabs">
+        <Link href="/" aria-current={here === 'account' ? 'page' : undefined}>
+          Account
+        </Link>
+        <Link href="/game" aria-current={here === 'game' ? 'page' : undefined}>
+          Game
+        </Link>
+      </nav>
+      <Theme />
+    </header>
+  );
 }
