@@ -2,6 +2,7 @@
 
 import { type CSSProperties, useState } from 'react';
 import {
+  ActivitySquare,
   ArrowDownToLine,
   Ban,
   Bookmark,
@@ -11,6 +12,7 @@ import {
   ExternalLink,
   Flag,
 } from 'lucide-react';
+import { Distribution, Hundred, day, gameURL, num, tone, word } from './parts';
 
 export type Game = {
   id: string;
@@ -27,6 +29,7 @@ export type Game = {
 };
 export type Report = {
   username: string;
+  platform: string;
   pool: string;
   title?: string;
   report_id?: string;
@@ -91,95 +94,6 @@ export type Report = {
   limitations: string[];
 };
 
-const WITHOUT_SCORE: Record<string, string> = {
-  model_not_trained: 'No model yet',
-  insufficient_data: 'Not enough games',
-  insufficient_reference: 'No peer group',
-  unsupported_pool: 'No model yet',
-  research_cohort_account: 'Held out for research',
-};
-
-function num(value: number | null | undefined, digits = 1) {
-  return value === null || value === undefined
-    ? '—'
-    : value.toLocaleString(undefined, { maximumFractionDigits: digits });
-}
-function day(value: number | string) {
-  const at =
-    typeof value === 'string' ? new Date(value) : new Date(value * 1000);
-  return at.toLocaleDateString(undefined, {
-    day: 'numeric',
-    month: 'short',
-    year: 'numeric',
-  });
-}
-function chessURL(value: string) {
-  try {
-    const url = new URL(value);
-    return url.protocol === 'https:' &&
-      ['www.chess.com', 'chess.com'].includes(url.hostname)
-      ? value
-      : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-function Hundred({ score }: { score: number }) {
-  const here = Math.min(100, Math.max(1, Math.ceil(score)));
-  return (
-    <div
-      className="hundred"
-      role="img"
-      aria-label={`Ranks above ${Math.floor(score)} of every 100 unmarked accounts`}
-    >
-      {Array.from({ length: 100 }, (_, index) => {
-        const cell = 100 - index;
-        return (
-          <i
-            key={cell}
-            className={cell === here ? 'here' : cell < here ? 'below' : ''}
-          />
-        );
-      })}
-    </div>
-  );
-}
-
-function Spread({
-  data,
-}: {
-  data: NonNullable<Report['scoring']['reference_distribution']>;
-}) {
-  const peak = Math.max(1, ...data.counts);
-  const span = data.max - data.min;
-  const at =
-    span > 0
-      ? Math.min(100, Math.max(0, ((data.margin - data.min) / span) * 100))
-      : 50;
-  return (
-    <>
-      <div
-        className="spread"
-        role="img"
-        aria-label={`Reference accounts by model response; this account sits ${num(data.z, 1)} standard deviations from their mean`}
-      >
-        {data.counts.map((count, index) => (
-          <i key={index} style={{ height: `${(count / peak) * 100}%` }} />
-        ))}
-        <b style={{ left: `${at}%` }} />
-      </div>
-      <p className="spread-foot">
-        <span>Unmarked accounts, same rating</span>
-        <b>
-          {data.z !== null && data.z > 0 ? '+' : ''}
-          {num(data.z, 1)}σ
-        </b>
-      </p>
-    </>
-  );
-}
-
 function summary(report: Report) {
   const game = report.standout_game;
   const rank = report.scoring.score;
@@ -191,7 +105,7 @@ function summary(report: Report) {
     game
       ? `Most unusual game vs ${game.opponent} (${game.opponent_rating}) on ${day(game.date)}, ${game.moves} timed moves, median ${num(game.median_seconds)}s${game.tags.length ? `: ${game.tags.join('; ').toLowerCase()}` : ''}.`
       : '',
-    game ? chessURL(game.url) || '' : '',
+    game ? gameURL(game.url) || '' : '',
   ]
     .filter(Boolean)
     .join('\n');
@@ -204,6 +118,10 @@ function toClipboard(text: string, done: (ok: boolean) => void) {
     .catch(() => done(false));
 }
 
+function analysisLink(report: Report, url: string) {
+  return `/game?url=${encodeURIComponent(url)}&username=${encodeURIComponent(report.username)}`;
+}
+
 function Standout({
   game,
   report,
@@ -212,7 +130,7 @@ function Standout({
   report: Report;
 }) {
   const [copied, setCopied] = useState(false);
-  const link = chessURL(game.url);
+  const link = gameURL(game.url);
   const copy = () => {
     toClipboard(summary(report), (ok) => {
       if (!ok) return;
@@ -246,13 +164,20 @@ function Standout({
         >
           {copied ? <Check size={16} /> : <Copy size={16} />}
         </button>
+        <a
+          className="icon"
+          href={analysisLink(report, game.url)}
+          aria-label="Analyze this game move by move"
+        >
+          <ActivitySquare size={16} />
+        </a>
         {link && (
           <a
             className="icon"
             href={link}
             target="_blank"
             rel="noreferrer"
-            aria-label="Open the game on Chess.com"
+            aria-label={`Open the game on ${report.platform}`}
           >
             <ExternalLink size={16} />
           </a>
@@ -264,7 +189,11 @@ function Standout({
 
 function Actions({ report }: { report: Report }) {
   const [copied, setCopied] = useState(false);
-  const profile = `https://www.chess.com/member/${encodeURIComponent(report.username)}`;
+  const name = encodeURIComponent(report.username);
+  const profile =
+    report.platform === 'lichess'
+      ? `https://lichess.org/@/${name}`
+      : `https://www.chess.com/member/${name}`;
   const openProfile = () =>
     window.open(profile, '_blank', 'noopener,noreferrer');
   return (
@@ -308,22 +237,6 @@ export function PlayerReport({
   const s = report.scoring,
     c = report.coverage,
     score = s.score;
-  const tone =
-    score === null
-      ? 'var(--faint)'
-      : score >= 95
-        ? 'var(--high)'
-        : score >= 75
-          ? 'var(--watch)'
-          : 'var(--good)';
-  const word =
-    score === null
-      ? WITHOUT_SCORE[s.state] || 'No rank'
-      : score >= 95
-        ? 'Highly unusual'
-        : score >= 75
-          ? 'Unusual'
-          : 'Typical';
   const interval = s.score_interval_95;
   const certain =
     s.state === 'experimental' &&
@@ -343,7 +256,7 @@ export function PlayerReport({
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
   return (
-    <section style={{ '--verdict': tone } as CSSProperties}>
+    <section style={{ '--verdict': tone(score) } as CSSProperties}>
       <p className="who">
         <b>{report.username}</b>
         {report.title && <i>{report.title}</i>}
@@ -352,26 +265,29 @@ export function PlayerReport({
       <div className="verdict">
         <div className="figure">
           {score === null ? (
-            <p className="word alone">{word}</p>
+            <p className="word alone">{word(score, s.state)}</p>
           ) : (
             <>
               <p className="value">
                 {Math.floor(score)}
                 <small>of 100</small>
               </p>
-              <p className="word">{word}</p>
+              <p className="word">{word(score, s.state)}</p>
               <p className="caveat">
                 A rank against unmarked accounts, not proof of cheating.
               </p>
             </>
           )}
         </div>
-        {score !== null && <Hundred score={score} />}
+        {score !== null && <Hundred score={score} of="unmarked accounts" />}
       </div>
       {s.reference_distribution && (
         <section className="block">
           <h2>Against similar accounts</h2>
-          <Spread data={s.reference_distribution} />
+          <Distribution
+            data={s.reference_distribution}
+            of="Unmarked accounts, same rating"
+          />
         </section>
       )}
       {(report.reasons || []).length > 0 && (
@@ -534,16 +450,12 @@ export function PlayerReport({
                       </td>
                       <td>{num(game.median_seconds)}s</td>
                       <td>
-                        {chessURL(game.url) && (
-                          <a
-                            href={chessURL(game.url)}
-                            target="_blank"
-                            rel="noreferrer"
-                            aria-label={`Open the game against ${game.opponent}`}
-                          >
-                            <ExternalLink size={13} />
-                          </a>
-                        )}
+                        <a
+                          href={analysisLink(report, game.url)}
+                          aria-label={`Analyze the game against ${game.opponent}`}
+                        >
+                          <ActivitySquare size={13} />
+                        </a>
                       </td>
                     </tr>
                   ))}
