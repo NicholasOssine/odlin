@@ -279,6 +279,24 @@ a {
 .opening .where button {
   padding: 0 16px;
 }
+.sides {
+  display: flex;
+  gap: 8px;
+  margin-top: 14px;
+}
+.sides button {
+  padding: 6px 14px;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  background: transparent;
+  color: var(--faint);
+  font-size: 14px;
+}
+.sides button.on {
+  background: var(--raised);
+  color: var(--text);
+  border-color: var(--dim);
+}
 
 .waiting {
   display: flex;
@@ -542,6 +560,68 @@ a {
   margin-top: 10px;
   color: var(--faint);
   font-size: 12px;
+}
+.moves {
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 128px;
+}
+.move {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-width: 3px;
+  height: 100%;
+  align-items: flex-end;
+}
+.move i {
+  width: 100%;
+  min-height: 2px;
+  border-radius: 1px 1px 0 0;
+  background: var(--verdict);
+}
+.move.plain i {
+  background: var(--line);
+}
+.move b {
+  position: absolute;
+  top: -9px;
+  left: 50%;
+  width: 4px;
+  height: 4px;
+  margin-left: -2px;
+  border-radius: 50%;
+  background: var(--text);
+}
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  margin-top: 12px;
+  color: var(--faint);
+  font-size: 12px;
+}
+.legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.swatch {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 1px;
+  background: var(--verdict);
+}
+.swatch.plain {
+  background: var(--line);
+}
+.swatch.dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--text);
 }
 .numbers {
   display: flex;
