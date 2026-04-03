@@ -12,14 +12,21 @@ ROOT = Path(__file__).resolve().parents[1]
 DATA = Path(os.environ.get("FAIRPLAY_DATA", ROOT / "data"))
 ARTIFACTS = Path(os.environ.get("FAIRPLAY_ARTIFACTS", ROOT / "artifacts"))
 IO_LOCK = threading.RLock()
+LOCK_ATTEMPTS = 60
+LOCK_PAUSE = 0.05
 
 
 def read_json(path: Path, default=None):
     with IO_LOCK:
-        try:
-            return json.loads(path.read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            return default
+        for attempt in range(LOCK_ATTEMPTS):
+            try:
+                return json.loads(path.read_text(encoding="utf-8"))
+            except FileNotFoundError:
+                return default
+            except PermissionError:
+                if attempt == LOCK_ATTEMPTS - 1:
+                    raise
+                time.sleep(LOCK_PAUSE)
 
 
 def write_json(path: Path, value):
@@ -27,15 +34,15 @@ def write_json(path: Path, value):
     tmp = path.with_name(path.name + "." + uuid.uuid4().hex + ".tmp")
     tmp.write_text(json.dumps(value, allow_nan=False, indent=2), encoding="utf-8")
     with IO_LOCK:
-        for attempt in range(20):
+        for attempt in range(LOCK_ATTEMPTS):
             try:
                 tmp.replace(path)
                 break
             except PermissionError:
-                if attempt == 19:
+                if attempt == LOCK_ATTEMPTS - 1:
                     tmp.unlink(missing_ok=True)
                     raise
-                time.sleep(0.05)
+                time.sleep(LOCK_PAUSE)
 
 
 @contextmanager
