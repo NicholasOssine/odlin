@@ -189,39 +189,57 @@ class PublicSource:
 
 
 class ChessCom(PublicSource):
+    def archives(self, username, refresh=False, canonical=None):
+        canonical = canonical or normalize_username(
+            self.get(f"/player/{username}", refresh=refresh).get("username", username)
+        )
+        found = []
+        for url in self.get(f"/player/{canonical}/games/archives").get("archives", []):
+            parsed = urlparse(url)
+            expected = re.fullmatch(r"/pub/player/([a-zA-Z0-9_-]+)/games/(\d{4})/(\d{2})", parsed.path)
+            if parsed.netloc == "api.chess.com" and expected and expected[1].lower() == canonical:
+                found.append((f"{expected[2]}/{expected[3]}", parsed.path.removeprefix("/pub")))
+        return sorted(found, reverse=True)
+
+    def find_game(self, username, identity, months=36):
+        username = normalize_username(username)
+        for month, path in self.archives(username)[:months]:
+            current = datetime.now(timezone.utc).strftime("%Y/%m")
+            for raw in self.get(path, ttl=3600 if month == current else 7 * 86400).get("games", []):
+                if str(raw.get("url", "")).rstrip("/").endswith(identity):
+                    return raw
+        return None
+
     def history(
         self, username: str, months=3, archive_months=None, refresh=False, target_pool=None, target_games=50
     ):
         username = normalize_username(username)
         profile = self.get(f"/player/{username}", refresh=refresh)
         canonical = normalize_username(profile.get("username", username))
-        archive_data = self.get(f"/player/{canonical}/games/archives")
-        available = []
-        for url in archive_data.get("archives", []):
-            parsed = urlparse(url)
-            expected = re.fullmatch(r"/pub/player/([a-zA-Z0-9_-]+)/games/(\d{4})/(\d{2})", parsed.path)
-            if parsed.netloc == "api.chess.com" and expected and expected[1].lower() == canonical:
-                available.append((f"{expected[2]}/{expected[3]}", parsed.path.removeprefix("/pub")))
-        selected = [
-            entry
-            for entry in sorted(available, reverse=True)
-            if archive_months is None or entry[0] in archive_months
-        ][:months]
+        available = self.archives(username, canonical=canonical)
+        selected = [entry for entry in available if archive_months is None or entry[0] in archive_months][
+            :months
+        ]
         games = []
+        archives_requested = 0
         for month, path in selected:
             current = datetime.now(timezone.utc).strftime("%Y/%m")
             games.extend(self.get(path, ttl=3600 if month == current else 7 * 86400).get("games", []))
-            if target_pool:
-                usable = sum(
-                    g.get("rated") and g.get("rules") == "chess" and g.get("time_class") == target_pool
+            archives_requested += 1
+            candidate_pools = [target_pool] if target_pool else ["rapid", "blitz"]
+            usable = {
+                candidate_pool: sum(
+                    g.get("rated") and g.get("rules") == "chess" and g.get("time_class") == candidate_pool
                     for g in games
                 )
-                if usable >= target_games + 30:
-                    break
+                for candidate_pool in candidate_pools
+            }
+            if all(count >= target_games + 30 for count in usable.values()):
+                break
         return {
             "platform": self.platform,
             "profile": profile,
             "games": games,
             "observations": self.observations.copy(),
-            "archives_requested": len(selected),
+            "archives_requested": archives_requested,
         }
