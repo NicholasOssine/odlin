@@ -2,7 +2,18 @@
 
 import { useCallback, useRef, useState } from 'react';
 import { Link2, User } from 'lucide-react';
-import { Bar, Hundred, type Spread, day, gameURL, runJob, tone, word } from '../parts';
+import {
+  Bar,
+  Distribution,
+  Hundred,
+  type Spread,
+  day,
+  gameURL,
+  num,
+  runJob,
+  tone,
+  word,
+} from '../parts';
 
 type MoveRow = {
   ply: number;
@@ -61,6 +72,53 @@ type GameReport = {
   limitations: string[];
   report_id?: string;
 };
+
+function Moves({ side }: { side: Side }) {
+  const matches = new Map(
+    (side.engine?.moves || []).map((m) => [m.ply, m] as const),
+  );
+  const peak = Math.max(1, ...side.moves.map((m) => m.seconds));
+  return (
+    <>
+      <div
+        className="moves"
+        role="img"
+        aria-label={`Move times for ${side.username}, ${side.moves.length} moves`}
+      >
+        {side.moves.map((move) => {
+          const engine = matches.get(move.ply);
+          return (
+            <div
+              key={move.ply}
+              className={`move${move.obvious ? ' plain' : ''}`}
+              title={`Move ${Math.ceil(move.ply / 2)}: ${num(move.seconds)}s${move.obvious ? ', obvious' : ''}${engine ? (engine.match ? ', engine first choice' : `, ${engine.loss}cp behind`) : ''}`}
+            >
+              {engine?.match && <b />}
+              <i
+                style={{
+                  height: `${(Math.log1p(move.seconds) / Math.log1p(peak)) * 100}%`,
+                }}
+              />
+            </div>
+          );
+        })}
+      </div>
+      <p className="legend">
+        <span>
+          <i className="swatch" /> thought about
+        </span>
+        <span>
+          <i className="swatch plain" /> obvious
+        </span>
+        {side.engine?.available && (
+          <span>
+            <b className="swatch dot" /> engine first choice
+          </span>
+        )}
+      </p>
+    </>
+  );
+}
 
 export default function GamePage() {
   const [url, setUrl] = useState('');
@@ -201,6 +259,60 @@ export default function GamePage() {
               <Hundred score={chosen.scoring.score} of="unmarked games" />
             )}
           </div>
+          {chosen.scoring.reference_distribution && (
+            <section className="block">
+              <h2>Against similar games</h2>
+              <Distribution
+                data={chosen.scoring.reference_distribution}
+                of="Games by unmarked accounts"
+              />
+            </section>
+          )}
+          <section className="block">
+            <h2>Every move, and how long it took</h2>
+            <Moves side={chosen} />
+          </section>
+          {chosen.scoring.contributions.length > 0 && (
+            <section className="block">
+              <h2>What stood out</h2>
+              {chosen.scoring.contributions
+                .filter((c) => c.contribution > 0)
+                .slice(0, 3)
+                .map((c) => (
+                  <p className="reason" key={c.feature}>
+                    {c.label || c.feature.replaceAll('_', ' ')}
+                    <span>
+                      <i
+                        style={{
+                          width: `${Math.min(100, Math.max(6, c.contribution * 120))}%`,
+                        }}
+                      />
+                    </span>
+                  </p>
+                ))}
+            </section>
+          )}
+          <section className="block numbers">
+            <div>
+              <b>{chosen.timed_moves}</b>
+              <span>timed moves</span>
+            </div>
+            <div>
+              <b>{num(chosen.median_seconds)}s</b>
+              <span>typical move</span>
+            </div>
+            <div>
+              <b>
+                {Math.round(
+                  (chosen.moves.filter((m) => m.obvious).length /
+                    Math.max(1, chosen.moves.length)) *
+                    100,
+                )}
+                %
+              </b>
+              <span>obvious moves</span>
+            </div>
+          </section>
         </section>
       )}
       <p className="foot">
