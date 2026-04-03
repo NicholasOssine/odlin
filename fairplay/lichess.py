@@ -7,6 +7,9 @@ from .chesscom import PublicSource, SourceError
 
 BASE = "https://lichess.org"
 POOLS = {"blitz", "rapid"}
+RESULTS = {"white": "1-0", "black": "0-1"}
+DRAWN = {"draw", "stalemate"}
+BERSERK_SHARE = 0.75
 
 
 def normalize_username(value: str) -> str:
@@ -39,19 +42,42 @@ def game_id(value: str) -> str:
     return value[:8]
 
 
+def clock_comment(centiseconds):
+    total = max(0, int(centiseconds))
+    hours, rest = divmod(total, 360_000)
+    minutes, rest = divmod(rest, 6_000)
+    seconds, hundredths = divmod(rest, 100)
+    return "{ [%%clk %d:%02d:%02d.%02d] }" % (hours, minutes, seconds, hundredths)
+
+
+def movetext(sans, clocks, result):
+    parts = []
+    for index, san in enumerate(sans):
+        if index % 2 == 0:
+            parts.append(f"{index // 2 + 1}.")
+        parts.append(san)
+        parts.append(clock_comment(clocks[index]))
+    parts.append(result)
+    return " ".join(parts)
+
+
 def as_common(raw, fallback_speed=None):
     speed = raw.get("speed") or fallback_speed
-    if raw.get("variant") != "standard" or speed not in POOLS:
+    if raw.get("variant") != "standard" or speed not in POOLS or raw.get("initialFen"):
+        return None
+    result = RESULTS.get(raw.get("winner")) or ("1/2-1/2" if raw.get("status") in DRAWN else None)
+    if not result:
         return None
     players = raw.get("players") or {}
-    sides = {}
+    sides, headers = {}, []
     for colour in ("white", "black"):
         side = players.get(colour) or {}
         user = side.get("user") or {}
-        name = user.get("name") or user.get("id")
-        if not name:
+        name, rating = user.get("name") or user.get("id"), side.get("rating")
+        if not name or rating is None or user.get("title") == "BOT":
             return None
-        sides[colour] = {"username": name, "rating": side.get("rating")}
+        sides[colour] = {"username": name, "rating": rating}
+        headers.append(f'[{colour.capitalize()}Elo "{int(rating)}"]')
     clock = raw.get("clock") or {}
     initial, increment = clock.get("initial"), clock.get("increment")
     if initial is None or increment is None:
@@ -60,6 +86,13 @@ def as_common(raw, fallback_speed=None):
     ended = raw.get("lastMoveAt") or raw.get("createdAt")
     if not identity or not ended:
         return None
+    sans = (raw.get("moves") or "").split()
+    clocks = raw.get("clocks") or []
+    if len(sans) < 2 or len(clocks) < len(sans):
+        return None
+    if any(clocks[index] < initial * BERSERK_SHARE * 100 for index in (0, 1)):
+        return None
+    headers = [f'[Site "{BASE}/{identity}"]', f'[Result "{result}"]', *headers]
     return {
         "uuid": identity,
         "url": f"{BASE}/{identity}",
@@ -70,7 +103,7 @@ def as_common(raw, fallback_speed=None):
         "end_time": float(ended) / 1000,
         "white": sides["white"],
         "black": sides["black"],
-        "pgn": raw.get("pgn") or "",
+        "pgn": "\n".join(headers) + "\n\n" + movetext(sans, clocks, result),
     }
 
 
