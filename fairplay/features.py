@@ -129,7 +129,7 @@ def parse_game(raw, username):
     board = game.board()
     color = side == "white"
     previous = {True: None, False: None}
-    moves, total, invalid = [], 0, 0
+    moves, display_moves, engine_positions, total, invalid = [], [], [], 0, 0
     previous_capture_to = None
     for ply, node in enumerate(game.mainline(), 1):
         if ply > 1000:
@@ -140,31 +140,48 @@ def parse_game(raw, username):
         if mover == color:
             total += 1
             thinking = elapsed(previous[mover], clock, increment)
+            branches = board.legal_moves.count()
+            san = board.san(move)
+            fraction = min(2.0, previous[mover] / base) if previous[mover] is not None else None
+            material = sum(
+                len(board.pieces(piece, c)) * val
+                for piece, val in [(1, 1), (2, 3), (3, 3), (4, 5), (5, 9)]
+                for c in [True, False]
+            )
+            common = {
+                "ply": ply,
+                "san": san,
+                "seconds": thinking,
+                "branching": branches,
+                "capture": int(capture),
+                "check": int(board.is_check()),
+                "clock_before": previous[mover],
+                "clock_after": clock,
+                "clock_fraction": fraction,
+                "base": base,
+                "increment": increment,
+                "material": material,
+                "rating": rating,
+                "forced": branches == 1,
+                "recapture": capture and move.to_square == previous_capture_to,
+            }
+            display_moves.append(common)
             if thinking is not None:
-                branches = board.legal_moves.count()
-                fraction = min(2.0, previous[mover] / base)
-                material = sum(
-                    len(board.pieces(piece, c)) * val
-                    for piece, val in [(1, 1), (2, 3), (3, 3), (4, 5), (5, 9)]
-                    for c in [True, False]
-                )
-                moves.append(
-                    {
-                        "ply": ply,
-                        "seconds": thinking,
-                        "branching": branches,
-                        "capture": int(capture),
-                        "check": int(board.is_check()),
-                        "clock_fraction": fraction,
-                        "base": base,
-                        "increment": increment,
-                        "material": material,
-                        "rating": rating,
-                        "forced": branches == 1,
-                        "recapture": capture and move.to_square == previous_capture_to,
-                        "eligible": ply > 16 and branches > 1 and previous[mover] > max(10, base * 0.1),
-                    }
-                )
+                eligible = ply > 16 and branches > 1 and previous[mover] > max(10, base * 0.1)
+                moves.append(common | {"eligible": eligible})
+                if eligible:
+                    engine_positions.append(
+                        {
+                            "fen": board.fen(),
+                            "move": move.uci(),
+                            "ply": ply,
+                            "seconds": thinking,
+                            "branching": branches,
+                            "clock_fraction": fraction,
+                            "material": material,
+                            "rating": rating,
+                        }
+                    )
             elif previous[mover] is not None:
                 invalid += 1
         previous[mover] = clock
@@ -173,6 +190,10 @@ def parse_game(raw, username):
     result = game.headers["Result"]
     score = 0.5 if result == "1/2-1/2" else float((result == "1-0") == color)
     expected = 1 / (1 + 10 ** (max(-1500, min(1500, opponent_rating - rating)) / 400))
+    if len(engine_positions) > 8:
+        engine_positions = [
+            engine_positions[i] for i in np.linspace(0, len(engine_positions) - 1, 8, dtype=int)
+        ]
     return {
         "id": raw.get("uuid") or raw.get("url"),
         "url": raw.get("url", ""),
@@ -186,6 +207,8 @@ def parse_game(raw, username):
         "time_class": raw["time_class"],
         "time_control": f"{base}+{increment}",
         "moves": moves,
+        "display_moves": display_moves,
+        "engine_positions": engine_positions,
         "total_moves": total,
         "invalid_clocks": invalid,
         "median_seconds": median([m["seconds"] for m in moves if m["eligible"]]),
@@ -364,9 +387,7 @@ MIN_GAME_MOVES = 12
 
 
 def obvious(move):
-    return bool(
-        move.get("forced") or move.get("recapture") or move.get("check") or (move.get("branching") or 99) <= 3
-    )
+    return bool(move.get("forced"))
 
 
 def game_features(game):
@@ -413,11 +434,12 @@ def game_features(game):
 
 def move_rows(game):
     rows = []
-    for move in game["moves"]:
+    for move in game.get("display_moves", game["moves"]):
         rows.append(
             {
                 "ply": move["ply"],
-                "seconds": move["seconds"],
+                "san": move.get("san"),
+                "seconds": move.get("seconds"),
                 "branching": move.get("branching"),
                 "obvious": obvious(move),
                 "forced": bool(move.get("forced")),
@@ -426,6 +448,8 @@ def move_rows(game):
                 "capture": bool(move.get("capture")),
                 "eligible": bool(move.get("eligible")),
                 "clock_fraction": move.get("clock_fraction"),
+                "clock_before": move.get("clock_before"),
+                "clock_after": move.get("clock_after"),
             }
         )
     return rows
