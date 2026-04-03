@@ -10,6 +10,8 @@ POOLS = {"blitz", "rapid"}
 RESULTS = {"white": "1-0", "black": "0-1"}
 DRAWN = {"draw", "stalemate"}
 BULK_ACCOUNTS = 300
+EXPORT = {"max": "60", "rated": "true", "clocks": "true", "sort": "dateDesc"}
+BOTH_POOLS = "blitz,rapid"
 BERSERK_SHARE = 0.75
 
 
@@ -148,21 +150,31 @@ class Lichess(PublicSource):
                 )
         return found
 
-    def history(self, username: str, months=3, refresh=False, target_pool=None, target_games=50):
+    def history(
+        self,
+        username: str,
+        months=3,
+        refresh=False,
+        target_pool=None,
+        target_games=50,
+        ttl=6 * 3600,
+        profile=None,
+    ):
         username = normalize_username(username)
-        profile = self.profile(username, refresh=refresh)
-        params = {
-            "max": str(min(300, (target_games + 30) * 2)),
-            "rated": "true",
-            "perfType": target_pool or "blitz,rapid",
-            "clocks": "true",
-            "pgnInJson": "true",
-            "sort": "dateDesc",
-        }
-        exported = self.get(
-            f"/api/games/user/{username}", params=params, ttl=3600, refresh=refresh, lines=True
-        )
+        profile = profile or self.profile(username, refresh=refresh)
+        wanted = str(min(300, target_games + 10))
+        exported = []
+        for pool in [target_pool] if target_pool else sorted(POOLS):
+            exported += self.get(
+                f"/api/games/user/{username}",
+                params=dict(EXPORT, perfType=pool, max=wanted),
+                ttl=ttl,
+                refresh=refresh,
+                lines=True,
+            )
         games = [common for common in (as_common(raw) for raw in exported) if common]
+        if target_pool:
+            games = [game for game in games if game["time_class"] == target_pool]
         return {
             "platform": self.platform,
             "profile": profile,
@@ -174,7 +186,7 @@ class Lichess(PublicSource):
     def game(self, identity: str, refresh=False):
         raw = self.get(
             f"/game/export/{game_id(identity)}",
-            params={"clocks": "true", "evals": "false", "pgnInJson": "true"},
+            params={"clocks": "true", "evals": "false"},
             ttl=7 * 86400,
             refresh=refresh,
         )
