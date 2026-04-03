@@ -1,7 +1,7 @@
 'use client';
 
-import { useCallback, useRef, useState } from 'react';
-import { Link2, User } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Cpu, Link2, User } from 'lucide-react';
 import {
   Bar,
   Distribution,
@@ -157,6 +157,17 @@ export default function GamePage() {
     },
     [],
   );
+  useEffect(() => {
+    const params = new URLSearchParams(location.search);
+    const target = params.get('url') || '';
+    const player = params.get('username') || '';
+    if (target) {
+      setUrl(target);
+      setUsername(player);
+      void analyze(target, player, false).catch(() => {});
+    }
+    return () => controller.current?.abort();
+  }, [analyze]);
   const chosen = report?.sides[side] || null;
   const link = report ? gameURL(report.url) : undefined;
   return (
@@ -292,6 +303,42 @@ export default function GamePage() {
                 ))}
             </section>
           )}
+          <section className="block">
+            <h2>Engine review</h2>
+            {chosen.engine?.available ? (
+              <div className="numbers">
+                <div>
+                  <b>{Math.round((chosen.engine.match_rate || 0) * 100)}%</b>
+                  <span>first choice</span>
+                </div>
+                <div>
+                  <b>{num(chosen.engine.mean_loss, 0)}</b>
+                  <span>average loss (cp)</span>
+                </div>
+                <div>
+                  <b>{chosen.engine.reviewed}</b>
+                  <span>moves reviewed</span>
+                </div>
+              </div>
+            ) : report.engine_available ? (
+              <div className="actions">
+                <button
+                  type="button"
+                  className="act"
+                  onClick={() =>
+                    void analyze(url, username, true).catch(() => {})
+                  }
+                >
+                  <Cpu size={15} /> Run engine
+                </button>
+              </div>
+            ) : (
+              <p className="act-note">
+                {chosen.engine?.reason ||
+                  'No engine configured. Set FAIRPLAY_STOCKFISH to a UCI engine to compare moves.'}
+              </p>
+            )}
+          </section>
           <section className="block numbers">
             <div>
               <b>{chosen.timed_moves}</b>
@@ -313,6 +360,65 @@ export default function GamePage() {
               <span>obvious moves</span>
             </div>
           </section>
+          <details className="more">
+            <summary>Everything else</summary>
+            <div className="sheet">
+              <div>
+                <h3>Reading this</h3>
+                <p>
+                  Games inherit their account&apos;s public status while the
+                  model is trained, so a high rank means this game looks like
+                  games from flagged accounts — not that this game was assisted.
+                </p>
+                <ul>
+                  {report.limitations.map((limit) => (
+                    <li key={limit}>{limit}</li>
+                  ))}
+                </ul>
+                {link && (
+                  <p>
+                    <a href={link} target="_blank" rel="noreferrer">
+                      Open the game on {report.platform}
+                    </a>
+                  </p>
+                )}
+              </div>
+              <div>
+                <h3>Moves</h3>
+                <div className="scroller">
+                  <table className="table">
+                    <thead>
+                      <tr>
+                        <th>Move</th>
+                        <th>Seconds</th>
+                        <th>Legal moves</th>
+                        <th>Marked</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {chosen.moves.map((move) => (
+                        <tr key={move.ply}>
+                          <td>{Math.ceil(move.ply / 2)}</td>
+                          <td>{num(move.seconds)}</td>
+                          <td>{move.branching ?? '—'}</td>
+                          <td>
+                            {[
+                              move.forced && 'forced',
+                              move.recapture && 'recapture',
+                              move.check && 'in check',
+                              move.obvious && 'obvious',
+                            ]
+                              .filter(Boolean)
+                              .join(', ') || '—'}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          </details>
         </section>
       )}
       <p className="foot">
