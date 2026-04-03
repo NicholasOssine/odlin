@@ -14,15 +14,31 @@ import httpx
 
 from .storage import DATA, process_lock, read_json, write_json
 
-NETWORK_LOCK = threading.Lock()
+NETWORK_LOCKS = {}
 BASE = "https://api.chess.com/pub"
 
 
-def request_interval():
+def request_interval(platform="chess.com"):
     try:
-        return min(2.0, max(0.0, float(os.environ.get("FAIRPLAY_REQUEST_INTERVAL", ".15"))))
+        default = "1.0" if platform == "lichess" else ".15"
+        variable = (
+            "FAIRPLAY_LICHESS_REQUEST_INTERVAL" if platform == "lichess" else "FAIRPLAY_REQUEST_INTERVAL"
+        )
+        return min(5.0, max(0.0, float(os.environ.get(variable, default))))
     except ValueError:
-        return 0.15
+        return 1.0 if platform == "lichess" else 0.15
+
+
+FAMILIES = (
+    ("/api/games/", "games"),
+    ("/game/export/", "games"),
+    ("/api/users", "accounts"),
+    ("/api/user/", "accounts"),
+)
+
+
+def limit_family(path):
+    return next((name for prefix, name in FAMILIES if path.startswith(prefix)), "default")
 
 
 class SourceError(Exception):
@@ -49,6 +65,7 @@ def normalize_username(value: str, hosts=("www.chess.com", "chess.com")) -> str:
 class PublicSource:
     base = BASE
     platform = "chess.com"
+    lock_timeout = 30
 
     def __init__(self, data_dir: Path = DATA, transport=None):
         self.data_dir = data_dir
@@ -65,24 +82,39 @@ class PublicSource:
     def __exit__(self, *_):
         self.close()
 
-    def get(self, path: str, ttl=86400, refresh=False, params=None, lines=False):
+    def get(self, path: str, ttl=86400, refresh=False, params=None, lines=False, body=None):
         if not re.fullmatch(r"/[a-zA-Z0-9_/.-]+", path) or ".." in path:
             raise ValueError("Invalid public API path")
         query = urlencode(sorted((params or {}).items()))
-        key = hashlib.sha256(f"{self.platform}{path}?{query}".encode()).hexdigest()
+        key = hashlib.sha256(f"{self.platform}{path}?{query}#{body or ''}".encode()).hexdigest()
         cache = self.data_dir / "cache" / f"{key}.json"
-        with NETWORK_LOCK, process_lock(self.data_dir / "network.lock"):
+        cached = read_json(cache)
+        if cached and not refresh and time.time() - cached["fetched_at"] < ttl:
+            self.observations.append({"path": path, "fetched_at": cached["fetched_at"], "cached": True})
+            return cached["body"]
+        early = (
+            read_json(self.data_dir / "network-state.json", {}).get(self.platform, {}).get("last_request", 0)
+            + request_interval(self.platform)
+            - time.time()
+        )
+        if early > 0:
+            time.sleep(early)
+        with (
+            NETWORK_LOCKS.setdefault(self.platform, threading.Lock()),
+            process_lock(self.data_dir / f"network-{self.platform}.lock", timeout=self.lock_timeout),
+        ):
             cached = read_json(cache)
             now = time.time()
             if cached and not refresh and now - cached["fetched_at"] < ttl:
                 self.observations.append({"path": path, "fetched_at": cached["fetched_at"], "cached": True})
                 return cached["body"]
+            family = limit_family(path)
             schedule = read_json(self.data_dir / "network-state.json", {}).get(self.platform, {})
-            if schedule.get("cooldown_until", 0) > now:
+            if (schedule.get("cooldowns", {}).get(family) or schedule.get("cooldown_until", 0)) > now:
                 raise SourceError(
                     "The platform requested a pause. Try again after the cooldown.", "rate_limited"
                 )
-            time.sleep(max(0, schedule.get("last_request", 0) + request_interval() - now))
+            time.sleep(max(0, schedule.get("last_request", 0) + request_interval(self.platform) - now))
             headers = {
                 "User-Agent": os.environ.get(
                     "FAIRPLAY_USER_AGENT", "FairplayLab/0.1 (local public-history research)"
@@ -96,7 +128,12 @@ class PublicSource:
                     headers["If-Modified-Since"] = cached["last_modified"]
             url = self.base + path + (f"?{query}" if query else "")
             try:
-                with self.client.stream("GET", url, headers=headers) as response:
+                with self.client.stream(
+                    "POST" if body is not None else "GET",
+                    url,
+                    headers=headers,
+                    content=body.encode() if body is not None else None,
+                ) as response:
                     if response.status_code == 429:
                         delay = (
                             max(60, int(response.headers.get("Retry-After", "60")))
@@ -104,7 +141,9 @@ class PublicSource:
                             else 60
                         )
                         state = read_json(self.data_dir / "network-state.json", {})
-                        state[self.platform] = {"cooldown_until": time.time() + delay}
+                        state.setdefault(self.platform, {}).setdefault("cooldowns", {})[family] = (
+                            time.time() + delay
+                        )
                         write_json(self.data_dir / "network-state.json", state)
                         raise SourceError(
                             "The platform rate limited this request. Collection is resumable.", "rate_limited"
@@ -125,7 +164,7 @@ class PublicSource:
                                 )
                             chunks.append(chunk)
                         raw = b"".join(chunks)
-                        body = (
+                        parsed = (
                             [json.loads(line) for line in raw.splitlines() if line.strip()]
                             if lines
                             else json.loads(raw)
@@ -135,7 +174,7 @@ class PublicSource:
                             "fetched_at": time.time(),
                             "etag": response.headers.get("etag"),
                             "last_modified": response.headers.get("last-modified"),
-                            "body": body,
+                            "body": parsed,
                         }
             except (httpx.HTTPError, ValueError) as exc:
                 raise SourceError("Unable to read the platform's public data. Try again later.") from exc
