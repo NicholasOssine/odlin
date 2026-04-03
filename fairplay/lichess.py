@@ -9,6 +9,7 @@ BASE = "https://lichess.org"
 POOLS = {"blitz", "rapid"}
 RESULTS = {"white": "1-0", "black": "0-1"}
 DRAWN = {"draw", "stalemate"}
+BULK_ACCOUNTS = 300
 BERSERK_SHARE = 0.75
 
 
@@ -107,25 +108,45 @@ def as_common(raw, fallback_speed=None):
     }
 
 
+def as_profile(raw, fallback=""):
+    name = raw.get("id") or raw.get("username") or fallback
+    return {
+        "username": raw.get("username") or name,
+        "player_id": name,
+        "joined": (raw.get("createdAt") or 0) / 1000 or None,
+        "status": "closed:fair_play_violations"
+        if raw.get("tosViolation")
+        else "closed"
+        if raw.get("closed")
+        else "basic",
+        "title": raw.get("title"),
+    }
+
+
 class Lichess(PublicSource):
     base = BASE
     platform = "lichess"
 
     def profile(self, username, refresh=False):
-        raw = self.get(f"/api/user/{username}", refresh=refresh)
-        if raw.get("closed") and not raw.get("tosViolation"):
-            status = "closed"
-        elif raw.get("tosViolation"):
-            status = "closed:fair_play_violations"
-        else:
-            status = "basic"
-        return {
-            "username": raw.get("username") or username,
-            "player_id": raw.get("id") or username,
-            "joined": (raw.get("createdAt") or 0) / 1000 or None,
-            "status": status,
-            "title": raw.get("title"),
-        }
+        return as_profile(self.get(f"/api/user/{username}", refresh=refresh), username)
+
+    def statuses(self, usernames, refresh=False, ttl=6 * 3600):
+        found = {}
+        batch = sorted({normalize_username(name) for name in usernames})
+        for start in range(0, len(batch), BULK_ACCOUNTS):
+            chunk = batch[start : start + BULK_ACCOUNTS]
+            for raw in self.get("/api/users", body=",".join(chunk), ttl=ttl, refresh=refresh) or []:
+                name = (raw.get("id") or raw.get("username") or "").lower()
+                if not name:
+                    continue
+                perfs = raw.get("perfs") or {}
+                found[name] = dict(
+                    as_profile(raw, name),
+                    seen_at=(raw.get("seenAt") or 0) / 1000 or None,
+                    ratings={pool: (perfs.get(pool) or {}).get("rating") for pool in POOLS},
+                    pool_games={pool: (perfs.get(pool) or {}).get("games") or 0 for pool in POOLS},
+                )
+        return found
 
     def history(self, username: str, months=3, refresh=False, target_pool=None, target_games=50):
         username = normalize_username(username)
