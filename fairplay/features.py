@@ -88,6 +88,64 @@ def elapsed(previous, current, increment, tolerance=1.0):
     return max(0.0, value)
 
 
+TRAJECTORY_FEATURES = [
+    "longest_loss_streak",
+    "positive_interval_share",
+    "rating_reversal_rate",
+    "plateau_interval_share",
+    "balanced_volume",
+]
+ENGINE_FEATURES = [
+    "engine_top1_share",
+    "engine_top3_share",
+    "engine_mean_cp_loss",
+    "engine_median_cp_loss",
+    "engine_clean_share",
+    "engine_only_move_match",
+    "engine_quality_time_correlation",
+    "engine_quality_branch_correlation",
+    "engine_top1_streak",
+    "engine_quality_difficulty_area",
+    "engine_quality_time_area",
+    "engine_top3_game_clean_share",
+    "engine_low_loss_game_share",
+    "engine_game_quality_spread",
+]
+TRAJECTORY_CANDIDATES = TRAJECTORY_FEATURES
+
+
+def account_trajectory(games):
+    result = {name: None for name in TRAJECTORY_CANDIDATES}
+    if not games:
+        return result
+    longest_loss = loss_run = 0
+    wins = losses = 0
+    for game in games:
+        if game["score"] == 0:
+            loss_run += 1
+            losses += 1
+        else:
+            loss_run = 0
+        wins += game["score"] == 1
+        longest_loss = max(longest_loss, loss_run)
+    ratings = np.array([game["rating"] for game in games], dtype=float)
+    intervals = [chunk for chunk in np.array_split(ratings, min(5, len(ratings))) if len(chunk) >= 2]
+    gains = [float(chunk[-1] - chunk[0]) for chunk in intervals]
+    changes = np.diff(ratings)
+    meaningful = [int(np.sign(change)) for change in changes if abs(change) >= 3]
+    reversals = sum(left != right for left, right in zip(meaningful, meaningful[1:]))
+    day_span = max(1, (games[-1]["ended_at"] - games[0]["ended_at"]) / 86400 + 1)
+    games_per_day = len(games) / day_span
+    result.update(
+        longest_loss_streak=longest_loss,
+        positive_interval_share=mean([gain > 0 for gain in gains]),
+        rating_reversal_rate=reversals / (len(meaningful) - 1) if len(meaningful) > 1 else None,
+        plateau_interval_share=mean([abs(gain) <= 10 for gain in gains]),
+        balanced_volume=games_per_day * min(wins, losses) / max(1, wins + losses),
+    )
+    return result
+
+
 def parse_game(raw, username):
     if raw.get("rules") != "chess" or not raw.get("rated") or raw.get("time_class") not in {"rapid", "blitz"}:
         return None
@@ -232,10 +290,16 @@ def snapshot(history, pool="rapid", cutoff=None, max_games=50):
     if candidates:
         last = max(g["end_time"] for g in candidates)
         cutoff = min(cutoff, math.floor(last / 86400) * 86400)
+    lookback_days = 90
+    for horizon in (90, 180, 365, 730):
+        lookback_days = horizon
+        usable = sum(cutoff - horizon * 86400 <= g["end_time"] < cutoff for g in candidates)
+        if usable >= 15:
+            break
     seen, parsed, excluded = set(), [], 0
     for raw in sorted(candidates, key=lambda g: g["end_time"], reverse=True):
         identity = raw.get("uuid") or raw.get("url")
-        if not identity or identity in seen or not cutoff - 90 * 86400 <= raw["end_time"] < cutoff:
+        if not identity or identity in seen or not cutoff - lookback_days * 86400 <= raw["end_time"] < cutoff:
             continue
         seen.add(identity)
         try:
