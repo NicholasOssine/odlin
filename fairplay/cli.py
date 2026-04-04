@@ -140,6 +140,10 @@ def discover(args):
     )
 
 
+def retries_sparse_titled(platform, role, eligible):
+    return platform != "lichess" and role == "titled" and not eligible
+
+
 def _stable_order(values, seed):
     return sorted(values, key=lambda value: hashlib.sha256(f"{seed}:{value}".encode()).digest())
 
@@ -260,6 +264,45 @@ def plan_cohort(
             "The cohort inherits the coverage limits of its documented discovery seeds.",
         ],
     }
+
+
+def make_cohort(args):
+    manifest = plan_cohort(
+        args.discoveries,
+        args.pool,
+        args.controls_per_positive,
+        args.reference_per_band,
+        args.seed,
+        args.max_positives_per_band,
+        args.max_titled,
+        args.extra_reference_per_band,
+    )
+    write_json(args.output, manifest)
+    usernames_path = args.output.with_suffix(".txt")
+    usernames_path.write_text("\n".join(manifest["entries"]) + "\n", encoding="utf-8")
+    counts = {}
+    for row in manifest["entries"].values():
+        key = f"{row['cohort_role']}:{row['label']}"
+        counts[key] = counts.get(key, 0) + 1
+    print(
+        json.dumps(
+            {
+                "manifest": str(args.output),
+                "usernames": str(usernames_path),
+                "counts": counts,
+                "shortages": manifest["shortages"],
+            },
+            indent=2,
+        )
+    )
+
+
+def collection_order(entries, pool):
+    priority = {"reference": 0, "titled": 1}
+    return sorted(
+        _stable_order(entries, f"collect:{pool}"),
+        key=lambda name: priority.get(entries[name].get("cohort_role"), 2),
+    )
 
 
 def collect(args):
