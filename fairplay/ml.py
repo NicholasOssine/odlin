@@ -17,6 +17,8 @@ from sklearn.metrics import average_precision_score, roc_auc_score
 from sklearn.model_selection import train_test_split
 from sklearn.preprocessing import StandardScaler
 
+from .engine_features import analyze_snapshot as analyze_engine_snapshot
+from .engine_features import open_engine
 from .features import (
     CONTEXT,
     FEATURE_VERSION,
@@ -41,6 +43,19 @@ MIN_GAME_REFERENCE = 500
 MAX_GAME_REFERENCE = 4000
 
 MODEL_JOBS = max(1, min(8, (os.cpu_count() or 2) - 1))
+
+
+def validated_rating_bands(metrics):
+    supported = []
+    for key, values in (metrics or {}).items():
+        lower = values.get("roc_auc_bootstrap_95", [0])[0]
+        if (
+            values.get("positive_proxies", 0) >= 4
+            and values.get("unmarked_controls", 0) >= 20
+            and lower > 0.5
+        ):
+            supported.append(int(key))
+    return sorted(supported)
 
 
 def band(rating):
@@ -576,7 +591,7 @@ class Scorer:
         self.norm = lgb.Booster(model_file=str(directory / "norm.txt"))
         self.boost = (
             lgb.Booster(model_file=str(directory / "classifier.txt"))
-            if self.card["classifier"] == "lightgbm"
+            if self.card["classifier"].startswith("lightgbm")
             else None
         )
         self.logistic = read_json(directory / "logistic.json") if not self.boost else None
@@ -588,6 +603,12 @@ class Scorer:
         )
         self.platform = self.card.get("platform", "chess.com")
         self.pool = self.card["pool"]
+        self.requires_engine = bool(self.card.get("requires_engine")) and self.card["classifier"] not in {
+            "account_results_only",
+            "raw_timing_only",
+            "no_timing_residuals",
+        }
+        self.estimator = self.card.get("percentile_estimator", "midrank")
 
     def score(self, snap):
         result = {
@@ -605,14 +626,28 @@ class Scorer:
         if snap["account_id"] in self.card["training_accounts"]:
             return dict(result, state="research_cohort_account")
         rating_band = band(snap["features"]["rating"])
+        supported = self.card.get("validated_rating_bands")
+        if supported is None:
+            supported = validated_rating_bands(self.card.get("test_by_rating_band"))
+        if rating_band not in supported:
+            return dict(result, state="unvalidated_rating_band", rating_band=[rating_band, rating_band + 399])
         reference = self.card["reference"].get(str(rating_band), [])
         result.update(rating_band=[rating_band, rating_band + 399], reference_count=len(reference))
         if len(reference) < self.card["minimum_reference"]:
             return dict(result, state="insufficient_reference")
+        if self.requires_engine:
+            try:
+                with open_engine() as engine:
+                    engine_data = analyze_engine_snapshot(snap, engine)
+            except FileNotFoundError:
+                return dict(result, state="engine_unavailable")
+            snap = dict(snap, features=dict(snap["features"]))
+            snap["features"].update(engine_data["features"])
+            result["engine_positions"] = len(engine_data["positions"])
         row = residual_features(snap, self.norm, self.card["norm_scale"])
         x = matrix([row])
         if self.boost:
-            contributions = self.boost.predict(x, pred_contrib=True, num_threads=2)[0]
+            contributions = self.boost.predict(x, pred_contrib=True, num_threads=MODEL_JOBS)[0]
             margin = float(sum(contributions))
         else:
             m = self.logistic
@@ -656,10 +691,12 @@ class Scorer:
         if len(reference) < self.game_card["minimum_reference"]:
             return dict(result, state="insufficient_reference")
         row = game_residual_features(game, self.norm, self.card["norm_scale"])
-        contributions = self.game.predict(game_matrix([row]), pred_contrib=True, num_threads=2)[0]
+        contributions = self.game.predict(game_matrix([row]), pred_contrib=True, num_threads=MODEL_JOBS)[0]
         margin = float(sum(contributions))
         result.update(
-            score=round(percentile(margin, reference), 1),
+            score=round(
+                percentile(margin, reference, self.game_card.get("percentile_estimator", "midrank")), 1
+            ),
             score_interval_95=percentile_interval(margin, reference),
             state="experimental",
             margin=margin,
