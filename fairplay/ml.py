@@ -3,10 +3,13 @@ from __future__ import annotations
 import hashlib
 import json
 import time
+from collections import Counter
+from functools import lru_cache
 from pathlib import Path
 
 import lightgbm as lgb
 import numpy as np
+from scipy.stats import beta as beta_distribution
 from sklearn.impute import SimpleImputer
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import average_precision_score, roc_auc_score
@@ -29,6 +32,10 @@ from .features import (
 from .storage import ARTIFACTS, read_json, write_json
 
 MIN_REFERENCE = 100
+REFERENCE_COVERAGE = 0.90
+SMOOTH_KNOTS = np.round(np.arange(0.5, 100, 0.5), 1)
+SMOOTH_LEVELS = np.concatenate([[0.0], SMOOTH_KNOTS, [100.0]])
+PERCENTILE_ESTIMATOR = "harrell_davis"
 MIN_GAME_REFERENCE = 500
 MAX_GAME_REFERENCE = 4000
 
@@ -37,11 +44,47 @@ def band(rating):
     return int(float(rating) // 400) * 400
 
 
-def percentile(margin, reference):
+def band_population(rows):
+    counts = Counter(
+        band(row["features"]["rating"]) for row in rows if label(row) == 0 and not row.get("title")
+    )
+    total = sum(counts.values())
+    return {value: count / total for value, count in counts.items()} if total else {}
+
+
+def reference_coverage(rows, reference_counts, minimum=MIN_REFERENCE):
+    return sum(
+        share
+        for value, share in band_population(rows).items()
+        if reference_counts.get(str(value), 0) >= minimum
+    )
+
+
+@lru_cache(maxsize=256)
+def harrell_davis_curve(reference):
+    values = np.sort(np.asarray(reference, dtype=float))
+    n = len(values)
+    probabilities = SMOOTH_KNOTS / 100
+    edges = beta_distribution.cdf(
+        np.arange(n + 1)[:, None] / n, (n + 1) * probabilities, (n + 1) * (1 - probabilities)
+    )
+    return np.concatenate([[values[0]], values @ np.diff(edges, axis=0), [values[-1]]])
+
+
+def percentile(margin, reference, estimator="midrank"):
     reference = np.asarray(reference)
     if not len(reference):
         raise ValueError("A nonempty independent reference cohort is required")
+    if estimator == "harrell_davis" and len(reference) > 2:
+        return float(np.interp(margin, harrell_davis_curve(tuple(map(float, reference))), SMOOTH_LEVELS))
     return float(100 * (np.sum(reference < margin) + 0.5 * np.sum(reference == margin)) / len(reference))
+
+
+def reference_threshold(reference, tail, estimator=PERCENTILE_ESTIMATOR):
+    values = np.asarray(reference, dtype=float)
+    if estimator == "harrell_davis" and len(values) > 2:
+        return float(np.interp(tail * 100, SMOOTH_LEVELS, harrell_davis_curve(tuple(map(float, values)))))
+    return float(np.quantile(values, tail, method="higher"))
 
 
 def percentile_interval(margin, reference):
