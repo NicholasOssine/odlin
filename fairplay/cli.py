@@ -9,8 +9,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .chesscom import ChessCom, SourceError
-from .features import snapshot
-from .lichess import Lichess, normalize_username
+from .features import FEATURE_VERSION, score_eligibility, snapshot
+from .lichess import BULK_ACCOUNTS, Lichess, normalize_username
 from .ml import Scorer, active_scorer, band, label, train
 from .reports import build_report
 from .storage import ARTIFACTS, DATA, read_json, write_json
@@ -307,32 +307,133 @@ def collection_order(entries, pool):
 
 def collect(args):
     args.output.mkdir(parents=True, exist_ok=True)
-    successes, unavailable = 0, 0
-    for username in names(args.usernames)[: args.limit]:
-        path = args.output / f"{username}-{args.pool}.json"
-        if path.exists() and not args.refresh:
-            continue
-        try:
-            history = ChessCom().history(
-                username,
-                months=3,
-                archive_months=months_back(args.months_ago, 3) if args.months_ago else None,
-                refresh=args.refresh,
+    successes, unavailable, deferred = 0, 0, 0
+    manifest = read_json(args.manifest, {}) if args.manifest else {}
+    requested = (
+        collection_order(manifest.get("entries", {}), args.pool) if args.manifest else names(args.usernames)
+    )
+    source = Lichess if getattr(args, "platform", "chess.com") == "lichess" else ChessCom
+    profiles_path = args.output.with_name(args.output.name + "-profiles.json")
+    profiles = read_json(profiles_path, {}) if args.platform == "lichess" else {}
+    for path in getattr(args, "profiles", None) or []:
+        for name, info in read_json(path, {}).get("checked", {}).items():
+            found = info.get("profile") or (
+                {
+                    "username": name,
+                    "player_id": name,
+                    "joined": None,
+                    "status": info["status"],
+                    "title": info.get("title"),
+                }
+                if info.get("status")
+                else None
             )
-            snap = snapshot(history, args.pool)
-            write_json(path, snap)
-            write_json(args.output / "history" / f"{username}-{args.pool}-{time.time_ns()}.json", snap)
-            successes += 1
-            print(f"{username}: {snap['coverage']['games']} games; label={label(snap)}", flush=True)
-        except SourceError as exc:
-            write_json(
-                args.output / f"{username}-{args.pool}.error.json",
-                {"code": exc.code, "message": str(exc), "observed_at": time.time()},
-            )
-            if exc.code not in {"not_found", "budget_exceeded"}:
-                raise
-            unavailable += 1
-    print(json.dumps({"new_snapshots": successes, "unavailable": unavailable}))
+            if found:
+                profiles.setdefault(name, found)
+    with source() as client:
+        if args.platform == "lichess":
+            wanted = sorted(requested[: args.limit])
+            outstanding = {
+                name
+                for name in wanted
+                if name not in profiles
+                and (args.refresh or not (args.output / f"{name}-{args.pool}.json").exists())
+            }
+            for start in range(0, len(wanted), BULK_ACCOUNTS):
+                chunk = wanted[start : start + BULK_ACCOUNTS]
+                if outstanding.isdisjoint(chunk):
+                    continue
+                try:
+                    profiles.update(client.statuses(chunk, refresh=args.refresh, ttl=DATASET_TTL))
+                except SourceError as exc:
+                    if exc.code != "rate_limited":
+                        raise
+                    print(
+                        f"Bulk profiles paused by the platform; reading the rest one at a time. {len(profiles)} cached.",
+                        flush=True,
+                    )
+                    break
+                write_json(profiles_path, profiles)
+        for username in requested[: args.limit]:
+            path = args.output / f"{username}-{args.pool}.json"
+            if path.exists() and not args.refresh:
+                retry_sparse_titled = False
+                if args.manifest:
+                    snap = read_json(path)
+                    planned = manifest["entries"][username]
+                    current = (
+                        snap.get("cohort_role"),
+                        snap.get("sampling_provenance"),
+                        snap.get("feature_version"),
+                    )
+                    snap["cohort_role"] = planned["cohort_role"]
+                    snap["sampling_provenance"] = {
+                        k: planned.get(k)
+                        for k in ["label", "rating_band", "discovery_seed", "discovery_files", "provenance"]
+                    }
+                    snap["feature_version"] = FEATURE_VERSION
+                    if current != (snap["cohort_role"], snap["sampling_provenance"], snap["feature_version"]):
+                        write_json(path, snap)
+                    retry_sparse_titled = retries_sparse_titled(
+                        args.platform, planned.get("cohort_role"), score_eligibility(snap)
+                    )
+                if not retry_sparse_titled:
+                    continue
+            if args.platform == "lichess" and getattr(args, "profiles", None) and username not in profiles:
+                deferred += 1
+                continue
+            try:
+                titled_history = bool(
+                    args.manifest and manifest["entries"][username].get("cohort_role") == "titled"
+                )
+                history_months = 24 if titled_history else 3
+                history = (
+                    client.history(
+                        username,
+                        months=3,
+                        refresh=args.refresh,
+                        target_pool=args.pool,
+                        target_games=args.max_games,
+                        ttl=DATASET_TTL if args.manifest else 6 * 3600,
+                        profile=profiles.get(username),
+                    )
+                    if args.platform == "lichess"
+                    else client.history(
+                        username,
+                        months=history_months,
+                        archive_months=months_back(args.months_ago, history_months)
+                        if args.months_ago
+                        else None,
+                        refresh=args.refresh,
+                        target_pool=args.pool,
+                        target_games=args.max_games,
+                    )
+                )
+                snap = snapshot(history, args.pool, max_games=args.max_games)
+                if args.manifest:
+                    planned = manifest["entries"][username]
+                    snap["cohort_role"] = planned["cohort_role"]
+                    snap["sampling_provenance"] = {
+                        k: planned.get(k)
+                        for k in ["label", "rating_band", "discovery_seed", "discovery_files", "provenance"]
+                    }
+                write_json(path, snap)
+                write_json(args.output / "history" / f"{username}-{args.pool}-{time.time_ns()}.json", snap)
+                successes += 1
+                print(f"{username}: {snap['coverage']['games']} games; label={label(snap)}", flush=True)
+            except SourceError as exc:
+                write_json(
+                    args.output / f"{username}-{args.pool}.error.json",
+                    {"code": exc.code, "message": str(exc), "observed_at": time.time()},
+                )
+                if exc.code not in {"not_found", "budget_exceeded"}:
+                    raise
+                unavailable += 1
+    print(
+        json.dumps(
+            {"new_snapshots": successes, "unavailable": unavailable, "deferred_without_profile": deferred}
+        )
+    )
 
 
 def main():
@@ -352,13 +453,51 @@ def main():
     crawl.add_argument("--limit", type=int, default=100)
     crawl.add_argument("--output", type=Path, default=DATA / "discovery.json")
     collection = sub.add_parser("collect", help="Create resumable account snapshots from a username file")
-    collection.add_argument("--usernames", required=True, type=Path)
+    source = collection.add_mutually_exclusive_group(required=True)
+    source.add_argument("--usernames", type=Path)
+    source.add_argument("--manifest", type=Path, help="Frozen cohort manifest created by the cohort command")
     collection.add_argument("--pool", choices=["rapid", "blitz"], default="rapid")
     collection.add_argument("--platform", choices=["chess.com", "lichess"], default="chess.com")
     collection.add_argument("--limit", type=int, default=100)
     collection.add_argument("--months-ago", type=int, choices=range(0, 15), default=0)
     collection.add_argument("--refresh", action="store_true")
+    collection.add_argument(
+        "--max-games",
+        type=int,
+        choices=[25, 50, 100, 150],
+        default=50,
+        help="Recent games retained per account; use the same window for collection, engine enrichment and training",
+    )
+    collection.add_argument(
+        "--profiles",
+        nargs="+",
+        type=Path,
+        help="Status checkpoints whose bulk-read profiles collection should reuse instead of reading each account again",
+    )
     collection.add_argument("--output", type=Path, default=DATA / "snapshots")
+    cohort = sub.add_parser("cohort", help="Freeze a rating-stratified same-frame cohort before collection")
+    cohort.add_argument("--discoveries", required=True, nargs="+", type=Path)
+    cohort.add_argument("--pool", choices=["rapid", "blitz"], default="rapid")
+    cohort.add_argument("--controls-per-positive", type=int, default=5)
+    cohort.add_argument("--reference-per-band", type=int, default=100)
+    cohort.add_argument("--seed", type=int, default=42)
+    cohort.add_argument(
+        "--max-positives-per-band",
+        type=int,
+        help="Cap closures used per rating band so one band cannot consume the whole collection budget",
+    )
+    cohort.add_argument(
+        "--max-titled",
+        type=int,
+        help="Cap the titled stress cohort; it only has to be large enough to measure a flag rate",
+    )
+    cohort.add_argument(
+        "--extra-reference-per-band",
+        type=int,
+        default=0,
+        help="Add reference accounts from controls the band was not using, leaving every existing assignment alone",
+    )
+    cohort.add_argument("--output", type=Path, default=DATA / "cohort-manifest.json")
     fitting = sub.add_parser(
         "train", help="Fit independent timing norm and classifier; write inactive research artifact"
     )
@@ -372,6 +511,7 @@ def main():
         metavar=("TRAIN_END", "VALIDATION_END", "REFERENCE_END"),
         help="ISO dates; otherwise uses explicitly retrospective account splits",
     )
+    fitting.add_argument("--window-games", type=int)
     activate = sub.add_parser(
         "activate", help="Opt into a locally trained research model after reviewing its model card"
     )
@@ -400,6 +540,8 @@ def main():
             )
         elif args.command == "discover":
             discover(args)
+        elif args.command == "cohort":
+            make_cohort(args)
         elif args.command == "collect":
             collect(args)
         elif args.command == "recheck":
@@ -430,7 +572,7 @@ def main():
             )
             if temporal and not temporal[0] < temporal[1] < temporal[2]:
                 raise ValueError("Temporal boundaries must be increasing")
-            card = train(rows, output, args.pool, temporal, args.platform)
+            card = train(rows, output, args.pool, temporal, args.platform, window_games=args.window_games)
             print(
                 json.dumps(
                     {k: card[k] for k in ["version", "classifier", "test", "timing_seconds", "limitations"]},
