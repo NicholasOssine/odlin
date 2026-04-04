@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import time
 from collections import Counter
 from functools import lru_cache
@@ -38,6 +39,8 @@ SMOOTH_LEVELS = np.concatenate([[0.0], SMOOTH_KNOTS, [100.0]])
 PERCENTILE_ESTIMATOR = "harrell_davis"
 MIN_GAME_REFERENCE = 500
 MAX_GAME_REFERENCE = 4000
+
+MODEL_JOBS = max(1, min(8, (os.cpu_count() or 2) - 1))
 
 
 def band(rating):
@@ -134,7 +137,7 @@ def game_residuals(snap, norm, scale):
     all_moves = moves_for([snap])
     if not all_moves:
         return [], []
-    predictions = norm.predict(context_matrix(all_moves), num_threads=2)
+    predictions = norm.predict(context_matrix(all_moves), num_threads=MODEL_JOBS)
     values = (np.log1p([m["seconds"] for m in all_moves]) - predictions) / scale
     means, offset = [], 0
     for game in snap["games"]:
@@ -157,7 +160,8 @@ def game_residual_features(game, norm, scale):
     moves = [m for m in game["moves"] if m["eligible"]]
     if moves:
         values = (
-            np.log1p([m["seconds"] for m in moves]) - norm.predict(context_matrix(moves), num_threads=2)
+            np.log1p([m["seconds"] for m in moves])
+            - norm.predict(context_matrix(moves), num_threads=MODEL_JOBS)
         ) / scale
         features.update(
             {
@@ -242,10 +246,24 @@ def summary_metrics(y, margins, thresholds=None):
                 half = z * np.sqrt(successes * (n - successes) / n + z * z / 4) / (n + z * z)
                 return [float(max(0, center - half)), float(min(1, center + half))]
 
+            tp, fp = int(np.sum(positives)), int(np.sum(controls))
+            fn, tn = len(positives) - tp, len(controls) - fp
+            sensitivity = float(tp / len(positives)) if len(positives) else None
+            specificity = float(tn / len(controls)) if len(controls) else None
+            precision = float(tp / (tp + fp)) if tp + fp else None
+            npv = float(tn / (tn + fn)) if tn + fn else None
             result["operating_points"][target] = {
                 "threshold": threshold,
-                "recall": float(np.mean(positives)) if len(positives) else None,
+                "recall": sensitivity,
+                "sensitivity": sensitivity,
                 "recall_wilson_95": wilson(positives),
+                "specificity": specificity,
+                "specificity_wilson_95": wilson(~controls),
+                "precision": precision,
+                "negative_predictive_value": npv,
+                "balanced_accuracy": float((sensitivity + specificity) / 2)
+                if sensitivity is not None and specificity is not None
+                else None,
                 "unmarked_flag_rate": float(np.mean(controls)) if len(controls) else None,
                 "unmarked_flag_rate_wilson_95": wilson(controls),
             }
@@ -301,7 +319,7 @@ def partition(snaps, seed=42, temporal=None):
     return parts
 
 
-def train(snaps, output: Path, pool="rapid", temporal=None, platform="chess.com"):
+def train(snaps, output: Path, pool="rapid", temporal=None, platform="chess.com", window_games=None):
     started = time.perf_counter()
     eligible = [
         s
@@ -312,7 +330,12 @@ def train(snaps, output: Path, pool="rapid", temporal=None, platform="chess.com"
         and label(s) is not None
         and score_eligibility(s)
     ]
-    titled = [s for s in eligible if s.get("title")]
+    titled_all = sorted(
+        [s for s in eligible if s.get("title")],
+        key=lambda s: hashlib.sha256(f"titled-split:{s['account_id']}".encode()).digest(),
+    )
+    titled_cut = int(len(titled_all) * 0.4)
+    titled_selection, titled = titled_all[:titled_cut], titled_all[titled_cut:]
     eligible = [s for s in eligible if not s.get("title")]
     if sum(label(s) == 1 for s in eligible) < 30 or sum(label(s) == 0 for s in eligible) < 200:
         raise ValueError(
@@ -338,6 +361,7 @@ def train(snaps, output: Path, pool="rapid", temporal=None, platform="chess.com"
         "validation": parts["validation"],
         "reference": parts["reference"],
         "test": parts["test"],
+        "titled_selection": titled_selection,
         "titled": titled,
     }.items():
         for account in accounts:
@@ -351,7 +375,7 @@ def train(snaps, output: Path, pool="rapid", temporal=None, platform="chess.com"
     if min(len(fit_moves), len(cal_moves)) < 100:
         raise ValueError("Insufficient independent control moves for timing normalization.")
     norm = lgb.LGBMRegressor(
-        n_estimators=70, num_leaves=7, min_child_samples=40, n_jobs=2, verbosity=-1, random_state=42
+        n_estimators=70, num_leaves=7, min_child_samples=40, n_jobs=MODEL_JOBS, verbosity=-1, random_state=42
     )
     norm.fit(context_matrix(fit_moves), np.log1p([m["seconds"] for m in fit_moves]))
     norm_booster = norm.booster_
@@ -360,11 +384,16 @@ def train(snaps, output: Path, pool="rapid", temporal=None, platform="chess.com"
         float(
             np.std(
                 np.log1p([m["seconds"] for m in cal_moves])
-                - norm_booster.predict(context_matrix(cal_moves), num_threads=2)
+                - norm_booster.predict(context_matrix(cal_moves), num_threads=MODEL_JOBS)
             )
         ),
     )
-    rows = {"train": train_rows, **{k: v for k, v in parts.items() if k != "train"}, "titled": titled}
+    rows = {
+        "train": train_rows,
+        **{k: v for k, v in parts.items() if k != "train"},
+        "titled_selection": titled_selection,
+        "titled": titled,
+    }
     xs = {k: matrix([residual_features(s, norm_booster, scale) for s in v]) for k, v in rows.items() if v}
     ys = {k: np.array([label(s) for s in v]) for k, v in rows.items()}
     imputer = SimpleImputer(strategy="constant", fill_value=0, keep_empty_features=True)
@@ -438,7 +467,7 @@ def train(snaps, output: Path, pool="rapid", temporal=None, platform="chess.com"
             min_child_samples=40,
             reg_lambda=5,
             class_weight="balanced",
-            n_jobs=2,
+            n_jobs=MODEL_JOBS,
             verbosity=-1,
             random_state=42,
         )
@@ -450,20 +479,22 @@ def train(snaps, output: Path, pool="rapid", temporal=None, platform="chess.com"
         )
         game_booster = game_model.booster_
         reference_margins = game_booster.predict(
-            game_matrix(game_reference_rows), raw_score=True, num_threads=2
+            game_matrix(game_reference_rows), raw_score=True, num_threads=MODEL_JOBS
         )[game_reference_y == 0]
         if len(reference_margins) > MAX_GAME_REFERENCE:
             reference_margins = reference_margins[
                 np.linspace(0, len(reference_margins) - 1, MAX_GAME_REFERENCE).astype(int)
             ]
-        game_test_margins = game_booster.predict(game_matrix(game_test), raw_score=True, num_threads=2)
+        game_test_margins = game_booster.predict(
+            game_matrix(game_test), raw_score=True, num_threads=MODEL_JOBS
+        )
         game_card = {
             "reference": [float(m) for m in reference_margins],
             "minimum_reference": MIN_GAME_REFERENCE,
             "training_games": len(game_train),
             "validation": summary_metrics(
                 game_validation_y,
-                game_booster.predict(game_matrix(game_validation), raw_score=True, num_threads=2),
+                game_booster.predict(game_matrix(game_validation), raw_score=True, num_threads=MODEL_JOBS),
             ),
             "test": summary_metrics(game_test_y, game_test_margins),
             "label_basis": "every game inherits its account's public status; individual games are not labelled",
@@ -472,7 +503,7 @@ def train(snaps, output: Path, pool="rapid", temporal=None, platform="chess.com"
     if game_card:
         game_booster.save_model(str(output / "game-classifier.txt"))
     norm_booster.save_model(str(output / "norm.txt"))
-    if winner == "lightgbm":
+    if winner.startswith("lightgbm"):
         boost.booster_.save_model(str(output / "classifier.txt"))
     else:
         write_json(
@@ -501,6 +532,7 @@ def train(snaps, output: Path, pool="rapid", temporal=None, platform="chess.com"
         "norm_scale": scale,
         "reference": reference,
         "minimum_reference": MIN_REFERENCE,
+        "percentile_estimator": PERCENTILE_ESTIMATOR,
         "training_accounts": manifest["train"]
         + manifest["norm_fit"]
         + manifest["norm_scale"]
@@ -531,6 +563,7 @@ def train(snaps, output: Path, pool="rapid", temporal=None, platform="chess.com"
             "Timing residuals use a global held-out residual scale; conditional variance refinement is future work.",
         ],
     }
+    card["window_games"] = window_games or 50
     write_json(output / "model-card.json", card)
     return card
 
