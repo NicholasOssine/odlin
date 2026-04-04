@@ -140,6 +140,128 @@ def discover(args):
     )
 
 
+def _stable_order(values, seed):
+    return sorted(values, key=lambda value: hashlib.sha256(f"{seed}:{value}".encode()).digest())
+
+
+def plan_cohort(
+    discoveries,
+    pool,
+    controls_per_positive=5,
+    reference_per_band=100,
+    seed=42,
+    max_positives_per_band=None,
+    max_titled=None,
+    extra_reference_per_band=0,
+):
+    observed = {}
+    for path in discoveries:
+        state = read_json(path, {})
+        for username, info in state.get("checked", {}).items():
+            if info.get("rating_band") is None:
+                continue
+            row = observed.setdefault(username, dict(info, discovery_files=[], provenance=[]))
+            row["discovery_files"].append(str(path))
+            for item in info.get("provenance", []):
+                if item not in row["provenance"]:
+                    row["provenance"].append(item)
+    positives = {
+        name: row
+        for name, row in observed.items()
+        if row.get("status") == "closed:fair_play_violations" and not row.get("title")
+    }
+    controls = {
+        name: row
+        for name, row in observed.items()
+        if row.get("status") in {"basic", "premium", "mod", "staff"} and not row.get("title")
+    }
+    titled_controls = {
+        name: row
+        for name, row in observed.items()
+        if row.get("status") in {"basic", "premium", "mod", "staff"} and row.get("title")
+    }
+    entries, shortages = {}, {}
+    bands = sorted({row["rating_band"] for row in positives.values()})
+    for rating_band in bands:
+        band_positives = _stable_order(
+            [n for n, r in positives.items() if r["rating_band"] == rating_band],
+            f"{seed}:positive:{rating_band}",
+        )[:max_positives_per_band]
+        band_controls = _stable_order(
+            [n for n, r in controls.items() if r["rating_band"] == rating_band],
+            f"{seed}:control:{rating_band}",
+        )
+        matched_target = controls_per_positive * len(band_positives)
+        required = reference_per_band + matched_target
+        if len(band_controls) < required:
+            available_reference = min(reference_per_band, len(band_controls))
+            available_matched = max(0, len(band_controls) - available_reference)
+            shortages[str(rating_band)] = {
+                "positive_proxies": len(band_positives),
+                "reference_controls": available_reference,
+                "reference_target": reference_per_band,
+                "matched_controls": available_matched,
+                "matched_target": matched_target,
+            }
+            if available_reference < reference_per_band or available_matched < len(band_positives):
+                continue
+        reference = band_controls[:reference_per_band]
+        matched = band_controls[reference_per_band : min(required, len(band_controls))]
+        reference = reference + band_controls[required : required + extra_reference_per_band]
+        for index, username in enumerate(band_positives):
+            role = (
+                "train"
+                if index / max(1, len(band_positives)) < 0.6
+                else "validation"
+                if index / len(band_positives) < 0.8
+                else "test"
+            )
+            entries[username] = dict(
+                positives[username], username=username, label="positive_proxy", cohort_role=role
+            )
+        for index, username in enumerate(matched):
+            role = (
+                "train"
+                if index / max(1, len(matched)) < 0.6
+                else "validation"
+                if index / len(matched) < 0.8
+                else "test"
+            )
+            entries[username] = dict(
+                controls[username], username=username, label="unmarked_control", cohort_role=role
+            )
+        for username in reference:
+            entries[username] = dict(
+                controls[username], username=username, label="unmarked_control", cohort_role="reference"
+            )
+    for username in _stable_order(titled_controls, f"{seed}:titled")[:max_titled]:
+        if username not in entries:
+            entries[username] = dict(
+                titled_controls[username],
+                username=username,
+                label="titled_stress_control",
+                cohort_role="titled",
+            )
+    return {
+        "schema_version": 1,
+        "pool": pool,
+        "created_at": time.time(),
+        "random_seed": seed,
+        "controls_per_positive": controls_per_positive,
+        "reference_per_band": reference_per_band,
+        "max_positives_per_band": max_positives_per_band,
+        "max_titled": max_titled,
+        "extra_reference_per_band": extra_reference_per_band,
+        "entries": entries,
+        "shortages": shortages,
+        "limitations": [
+            "Public fair-play closures are outcome proxies, not verified engine-use labels.",
+            "Unmarked accounts are censored controls and may later close.",
+            "The cohort inherits the coverage limits of its documented discovery seeds.",
+        ],
+    }
+
+
 def collect(args):
     args.output.mkdir(parents=True, exist_ok=True)
     successes, unavailable = 0, 0
