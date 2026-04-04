@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import sys
 import time
@@ -13,6 +14,10 @@ from .lichess import Lichess, normalize_username
 from .ml import Scorer, active_scorer, band, label, train
 from .reports import build_report
 from .storage import ARTIFACTS, DATA, read_json, write_json
+
+PROVENANCE_KEPT = 8
+DATASET_TTL = 14 * 86400
+CHECKPOINT_EVERY = 25
 
 
 def months_back(offset, count=2):
@@ -33,12 +38,25 @@ def names(path):
 
 def discover(args):
     state = read_json(
-        args.output, {"candidates": {}, "seeds_done": [], "checked": {}, "created_at": time.time()}
+        args.output,
+        {"candidates": {}, "seeds_done": [], "seeds_failed": {}, "checked": {}, "created_at": time.time()},
     )
+    state.setdefault("seeds_failed", {})
     for seed in names(args.seeds):
-        if seed in state["seeds_done"]:
+        if seed in state["seeds_done"] or seed in state["seeds_failed"]:
             continue
-        history = ChessCom().history(seed, months=2, archive_months=months_back(args.months_ago))
+        try:
+            history = (
+                Lichess().history(seed, target_pool=args.pool, target_games=150)
+                if args.platform == "lichess"
+                else ChessCom().history(seed, months=2, archive_months=months_back(args.months_ago))
+            )
+        except SourceError as exc:
+            if exc.code in {"not_found", "budget_exceeded"}:
+                state["seeds_failed"][seed] = {"code": exc.code, "observed_at": time.time()}
+                write_json(args.output, state)
+                continue
+            raise
         for game in history["games"]:
             if not game.get("rated") or game.get("rules") != "chess" or game.get("time_class") != args.pool:
                 continue
@@ -46,7 +64,7 @@ def discover(args):
                 player = game[side]
                 name = normalize_username(player["username"])
                 if name != seed:
-                    state["candidates"].setdefault(
+                    candidate = state["candidates"].setdefault(
                         name,
                         {
                             "rating_band": band(player["rating"]),
@@ -55,29 +73,48 @@ def discover(args):
                             "pool": args.pool,
                         },
                     )
+                    provenance = candidate.setdefault("provenance", [])
+                    observation = {
+                        "seed": seed,
+                        "game": game.get("url"),
+                        "rating_band": band(player["rating"]),
+                        "pool": args.pool,
+                    }
+                    if observation not in provenance and len(provenance) < PROVENANCE_KEPT:
+                        provenance.append(observation)
         state["seeds_done"].append(seed)
         write_json(args.output, state)
     buckets = {}
     for name, info in state["candidates"].items():
         if name not in state["checked"]:
             buckets.setdefault(info["rating_band"], []).append(name)
-    checked = 0
+    for rating_band in buckets:
+        buckets[rating_band].sort(
+            key=lambda value: hashlib.sha256(f"{state['created_at']}:{value}".encode()).digest()
+        )
+    checked = len(state["checked"])
     while any(buckets.values()) and checked < args.limit:
         for rating_band in sorted(buckets):
             if not buckets[rating_band] or checked >= args.limit:
                 continue
             name = buckets[rating_band].pop(0)
             try:
-                client = ChessCom()
-                profile = client.get(f"/player/{name}")
+                client = Lichess() if args.platform == "lichess" else ChessCom()
+                profile = (
+                    client.profile(name) if args.platform == "lichess" else client.get(f"/player/{name}")
+                )
+                source = state["candidates"][name]
                 state["checked"][name] = {
                     "status": profile.get("status"),
                     "observed_at": client.observations[-1]["fetched_at"],
                     "title": profile.get("title"),
                     "rating_band": rating_band,
+                    "discovery_seed": source.get("seed"),
+                    "provenance": source.get("provenance", []),
                 }
             except SourceError as exc:
                 if exc.code != "not_found":
+                    write_json(args.output, state)
                     raise
                 state["checked"][name] = {
                     "status": "unavailable",
@@ -85,7 +122,9 @@ def discover(args):
                     "rating_band": rating_band,
                 }
             checked += 1
-            write_json(args.output, state)
+            if checked % CHECKPOINT_EVERY == 0:
+                write_json(args.output, state)
+    write_json(args.output, state)
     statuses = [v["status"] for v in state["checked"].values()]
     print(
         json.dumps(
