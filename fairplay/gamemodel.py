@@ -1,19 +1,25 @@
 from __future__ import annotations
 
+import hashlib
+import json
 from pathlib import Path
 
 import lightgbm as lgb
 import numpy as np
 
 from .features import (
+    FEATURE_VERSION,
     GAME_FEATURES,
     GAME_RESIDUALS,
+    game_eligibility,
+    game_features,
 )
 from .ml import (
     MODEL_JOBS,
     band,
     context_matrix,
     game_residual_features,
+    label,
 )
 from .storage import read_json
 
@@ -64,6 +70,7 @@ GAME_MODEL_FEATURES = (
     + GAME_TEMPO_FEATURES
 )
 MIN_ENGINE_POSITIONS = 3
+ROLES = ["train", "validation", "reference", "test", "titled", "titled_selection"]
 
 
 def correlation(a, b):
@@ -258,3 +265,142 @@ def matrix(rows, names=None):
     return np.array(
         [[row.get(k) if row.get(k) is not None else np.nan for k in names] for row in rows], dtype=float
     )
+
+
+def cached_rows(
+    dataset,
+    engine_dir,
+    norm,
+    scale,
+    pool,
+    platform,
+    cache=None,
+    on_progress=None,
+    limit=None,
+    require_engine=True,
+):
+    if cache and Path(cache).exists():
+        blob = json.loads(Path(cache).read_text(encoding="utf-8"))
+        return blob["rows"], blob["meta"], blob["accounts"], blob["shared"]
+    rows, meta, accounts, shared = collect_rows(
+        dataset, engine_dir, norm, scale, pool, platform, on_progress, limit, require_engine
+    )
+    if cache:
+        Path(cache).write_text(
+            json.dumps({"rows": rows, "meta": meta, "accounts": accounts, "shared": shared}), encoding="utf-8"
+        )
+    return rows, meta, accounts, shared
+
+
+def titled_halves(meta, seed="fairplay-game-v1"):
+    selection = set()
+    for info in meta:
+        if (
+            info["titled"]
+            and int(hashlib.sha256(f"{seed}:{info['account_id']}".encode()).hexdigest(), 16) % 2
+        ):
+            selection.add(info["account_id"])
+    return selection
+
+
+def positions_by_game(engine_file):
+    grouped = {}
+    for row in (read_json(engine_file) or {}).get("positions", []):
+        grouped.setdefault(row.get("game_id"), []).append(row)
+    return grouped
+
+
+def collect_rows(
+    dataset: Path,
+    engine_dir: Path,
+    norm,
+    scale,
+    pool,
+    platform,
+    on_progress=None,
+    limit=None,
+    require_engine=True,
+):
+    files = [p for p in sorted(dataset.glob("*.json")) if not p.name.endswith(".error.json")][:limit]
+    rows, meta, seen_games = [], [], {}
+    accounts = 0
+    for index, path in enumerate(files):
+        snap = read_json(path)
+        if not snap or snap.get("pool") != pool or snap.get("platform", "chess.com") != platform:
+            continue
+        if snap.get("feature_version") != FEATURE_VERSION or snap.get("synthetic"):
+            continue
+        outcome, role = label(snap), snap.get("cohort_role")
+        if outcome is None or role not in ROLES:
+            continue
+        grouped = positions_by_game(engine_dir / path.name)
+        rating = snap.get("features", {}).get("rating")
+        accounts += 1
+        usable = [
+            game
+            for game in snap.get("games", [])
+            if game_eligibility(game)
+            and (not require_engine or len(grouped.get(game.get("id"), [])) >= MIN_ENGINE_POSITIONS)
+        ]
+        residuals = dict(zip((game.get("id") for game in usable), account_residuals(usable, norm, scale)))
+
+        def pending_row(game, positions):
+            return (
+                game_features(game)
+                | residuals[game["id"]]
+                | engine_game_features(positions)
+                | tempo_features(game)
+                | {
+                    "game_rating": game.get("rating"),
+                    "game_rating_gap": (game.get("rating") or 0) - (game.get("opponent_rating") or 0)
+                    if game.get("rating") and game.get("opponent_rating")
+                    else None,
+                }
+            )
+
+        for game in snap.get("games", []):
+            identity = game.get("id")
+            if identity in seen_games:
+                seen_games[identity] = None
+                continue
+            seen_games[identity] = len(rows)
+            if not game_eligibility(game):
+                continue
+            positions = grouped.get(identity, [])
+            if require_engine and len(positions) < MIN_ENGINE_POSITIONS:
+                continue
+            rows.append(pending_row(game, positions))
+            meta.append(
+                {
+                    "account_id": snap["account_id"],
+                    "role": role,
+                    "label": outcome,
+                    "titled": bool(snap.get("title")),
+                    "rating": game.get("rating") or rating,
+                    "positions": len(positions),
+                    "game_id": identity,
+                }
+            )
+        if on_progress and index % 250 == 0:
+            on_progress(index, len(files), len(rows))
+    shared = {identity for identity, value in seen_games.items() if value is None}
+    keep = [i for i, row in enumerate(meta) if row["game_id"] not in shared]
+    return [rows[i] for i in keep], [meta[i] for i in keep], accounts, len(shared)
+
+
+def normalize_rows(rows, meta, engine_dir, fitting, labels):
+    norms = band_norms(rows, meta, fitting & (labels == 0))
+    for row, info in zip(rows, meta):
+        apply_band_norms(row, info["rating"], norms)
+    index = positions_index(engine_dir)
+    positions = [index.get(info["account_id"], {}).get(info["game_id"], []) for info in meta]
+    control_positions = [
+        position
+        for group, keep, outcome in zip(positions, fitting, labels)
+        if keep and outcome == 0
+        for position in group
+    ]
+    quality_norm, quality_scale = fit_quality_norm(control_positions)
+    for row, group in zip(rows, positions):
+        row.update(quality_features(group, quality_norm, quality_scale))
+    return norms, quality_norm, quality_scale, len(control_positions)
