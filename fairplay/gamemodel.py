@@ -70,6 +70,9 @@ GAME_MODEL_FEATURES = (
     + GAME_TEMPO_FEATURES
 )
 MIN_ENGINE_POSITIONS = 3
+MIN_BAND_REFERENCE = 300
+MIN_TRAINING_GAMES = 2000
+MIN_POSITIVE_GAMES = 200
 ROLES = ["train", "validation", "reference", "test", "titled", "titled_selection"]
 
 
@@ -404,3 +407,75 @@ def normalize_rows(rows, meta, engine_dir, fitting, labels):
     for row, group in zip(rows, positions):
         row.update(quality_features(group, quality_norm, quality_scale))
     return norms, quality_norm, quality_scale, len(control_positions)
+
+
+def train_games(
+    dataset: Path,
+    engine_dir: Path,
+    source_artifact: Path,
+    output: Path,
+    pool="rapid",
+    platform="chess.com",
+    on_progress=None,
+    limit=None,
+    min_games=MIN_TRAINING_GAMES,
+    min_positive=MIN_POSITIVE_GAMES,
+    min_band_reference=MIN_BAND_REFERENCE,
+    features=None,
+    cache=None,
+):
+    card = read_json(source_artifact / "model-card.json")
+    if not card or card.get("feature_version") != FEATURE_VERSION:
+        raise ValueError("The source artifact must be a current account model with a fitted timing norm.")
+    norm = lgb.Booster(model_file=str(source_artifact / "norm.txt"))
+    scale = card["norm_scale"]
+    names = features or GAME_MODEL_FEATURES
+    needs_engine = bool(set(names) & set(GAME_ENGINE_FEATURES + GAME_BAND_FEATURES + GAME_QUALITY_FEATURES))
+    rows, meta, accounts, shared = cached_rows(
+        dataset, engine_dir, norm, scale, pool, platform, cache, on_progress, limit, needs_engine
+    )
+    if not rows:
+        raise ValueError("No eligible games. Snapshots need full move lists and engine sidecars.")
+    roles = np.array([m["role"] for m in meta])
+    labels = np.array([m["label"] for m in meta])
+    owners = np.array([m["account_id"] for m in meta])
+    titled = np.array([m["titled"] for m in meta])
+    fitting = (roles == "train") & ~titled
+    validation = (roles == "validation") & ~titled
+    norms, quality_norm, quality_scale, control_count = normalize_rows(
+        rows, meta, engine_dir, fitting, labels
+    )
+    values = matrix(rows, names)
+    if fitting.sum() < min_games or labels[fitting].sum() < min_positive:
+        raise ValueError(
+            f"Need at least {min_games} training games including {min_positive} from flagged accounts; found {int(fitting.sum())} and {int(labels[fitting].sum())}."
+        )
+    if len(set(labels[validation])) < 2:
+        raise ValueError("The validation role needs games from both flagged and unmarked accounts.")
+
+    def fit(mask):
+        model = lgb.LGBMClassifier(
+            n_estimators=700,
+            learning_rate=0.03,
+            num_leaves=31,
+            max_depth=6,
+            min_child_samples=40,
+            reg_lambda=5,
+            subsample=0.8,
+            subsample_freq=1,
+            colsample_bytree=0.8,
+            class_weight="balanced",
+            n_jobs=MODEL_JOBS,
+            verbosity=-1,
+            random_state=42,
+        )
+        model.fit(
+            values[mask],
+            labels[mask],
+            eval_set=[(values[validation], labels[validation])],
+            eval_metric="average_precision",
+            callbacks=[lgb.early_stopping(30, verbose=False)],
+        )
+        return model.booster_
+
+    return fit(fitting)
