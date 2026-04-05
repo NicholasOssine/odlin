@@ -5,8 +5,15 @@ from pathlib import Path
 import lightgbm as lgb
 import numpy as np
 
+from .features import (
+    GAME_FEATURES,
+    GAME_RESIDUALS,
+)
 from .ml import (
     MODEL_JOBS,
+    band,
+    context_matrix,
+    game_residual_features,
 )
 from .storage import read_json
 
@@ -40,6 +47,22 @@ GAME_QUALITY_FEATURES = [
     "game_better_than_expected_share",
     "game_quality_streak",
 ]
+GAME_TEMPO_FEATURES = [
+    "game_base_seconds",
+    "game_increment",
+    "game_median_over_budget",
+    "game_spread_over_budget",
+    "game_long_think_share",
+    "game_snap_move_share",
+]
+GAME_MODEL_FEATURES = (
+    GAME_FEATURES
+    + GAME_ENGINE_FEATURES
+    + GAME_CONTEXT_FEATURES
+    + GAME_BAND_FEATURES
+    + GAME_QUALITY_FEATURES
+    + GAME_TEMPO_FEATURES
+)
 MIN_ENGINE_POSITIONS = 3
 
 
@@ -74,6 +97,26 @@ def engine_game_features(positions):
         game_top1_streak=float(best),
         game_quality_time_correlation=correlation(quality, np.log1p([row["seconds"] for row in ordered])),
         game_quality_branch_correlation=correlation(quality, np.log1p([row["branching"] for row in ordered])),
+    )
+    return features
+
+
+def tempo_features(game):
+    features = {name: None for name in GAME_TEMPO_FEATURES}
+    moves = [m for m in game["moves"] if m.get("eligible")]
+    base = next((m.get("base") for m in game["moves"] if m.get("base")), None)
+    if not moves or not base:
+        return features
+    times = np.array([m["seconds"] for m in moves], dtype=float)
+    increment = next((m.get("increment") for m in game["moves"] if m.get("increment") is not None), 0) or 0
+    budget = max(1e-6, base / 40 + increment)
+    features.update(
+        game_base_seconds=float(base),
+        game_increment=float(increment),
+        game_median_over_budget=float(np.median(times) / budget),
+        game_spread_over_budget=float((np.percentile(times, 75) - np.percentile(times, 25)) / budget),
+        game_long_think_share=float(np.mean(times > 3 * budget)),
+        game_snap_move_share=float(np.mean(times < 0.25 * budget)),
     )
     return features
 
@@ -139,3 +182,79 @@ def quality_features(positions, norm, scale):
         game_quality_streak=float(best),
     )
     return features
+
+
+def account_residuals(games, norm, scale):
+    payload, spans = [], []
+    for game in games:
+        moves = [m for m in game["moves"] if m["eligible"]]
+        spans.append((len(payload), len(moves)))
+        payload.extend(moves)
+    if not payload:
+        return [{name: None for name in GAME_RESIDUALS} for _ in games]
+    values = (
+        np.log1p([m["seconds"] for m in payload]) - norm.predict(context_matrix(payload), num_threads=1)
+    ) / scale
+    summaries = []
+    for start, count in spans:
+        window = values[start : start + count]
+        summaries.append(
+            {
+                name: float(value)
+                for name, value in zip(
+                    GAME_RESIDUALS,
+                    [
+                        np.mean(window),
+                        np.mean(abs(window)),
+                        np.std(window),
+                        np.quantile(window, 0.9),
+                        np.mean(abs(window) > 2),
+                    ],
+                )
+            }
+            if count
+            else {name: None for name in GAME_RESIDUALS}
+        )
+    return summaries
+
+
+def game_row(game, positions, norm, scale):
+    row = game_residual_features(game, norm, scale) | engine_game_features(positions)
+    row["game_rating"] = game.get("rating")
+    row["game_rating_gap"] = (
+        (game.get("rating") or 0) - (game.get("opponent_rating") or 0)
+        if game.get("rating") and game.get("opponent_rating")
+        else None
+    )
+    return row
+
+
+def band_norms(rows, meta, mask):
+    norms = {}
+    for name in BANDED:
+        grouped = {}
+        for row, info, keep in zip(rows, meta, mask):
+            if keep and info["rating"] and row.get(name) is not None:
+                grouped.setdefault(str(band(info["rating"])), []).append(row[name])
+        for edge, values in grouped.items():
+            if len(values) >= 30:
+                norms.setdefault(edge, {})[name] = [float(np.mean(values)), float(max(np.std(values), 1e-6))]
+    return norms
+
+
+def apply_band_norms(row, rating, norms):
+    table = norms.get(str(band(rating))) if rating else None
+    for name in BANDED:
+        value, reference = row.get(name), (table or {}).get(name)
+        sign = -1 if "cp_loss" in name else 1
+        row[f"{name}_for_rating"] = (
+            sign * (value - reference[0]) / reference[1] if value is not None and reference else None
+        )
+    return row
+
+
+def matrix(rows, names=None):
+    names = names or GAME_MODEL_FEATURES
+    return np.array(
+        [[row.get(k) if row.get(k) is not None else np.nan for k in names] for row in rows], dtype=float
+    )
