@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shutil
+import time
 from pathlib import Path
 
 import lightgbm as lgb
@@ -17,6 +19,7 @@ from .features import (
 )
 from .ml import (
     MODEL_JOBS,
+    PERCENTILE_ESTIMATOR,
     band,
     context_matrix,
     game_residual_features,
@@ -24,7 +27,7 @@ from .ml import (
     reference_threshold,
     summary_metrics,
 )
-from .storage import read_json
+from .storage import read_json, write_json
 
 GAME_ENGINE_FEATURES = [
     "game_top1_share",
@@ -534,6 +537,7 @@ def train_games(
     features=None,
     cache=None,
 ):
+    started = time.perf_counter()
     card = read_json(source_artifact / "model-card.json")
     if not card or card.get("feature_version") != FEATURE_VERSION:
         raise ValueError("The source artifact must be a current account model with a fitted timing norm.")
@@ -665,6 +669,7 @@ def train_games(
     titled_mask = titled & ~chose
     titled_margins = margins_for(titled_mask) if titled_mask.sum() else np.array([])
     threshold_99 = reference_threshold(reference_margins, 0.99)
+    importance = sorted(zip(names, booster.feature_importance("gain")), key=lambda pair: -pair[1])
     selection_margins = margins_for(titled_selection) if titled_selection.sum() else np.array([])
     titled_summary = {
         "games": int(titled_mask.sum()),
@@ -680,4 +685,68 @@ def train_games(
     promotion = promotion_gate(
         metrics, titled_summary, len(banded_reference), float(np.mean(test_labels)) if len(test_labels) else 0
     )
-    return metrics, per_band, titled_summary, promotion
+    output.mkdir(parents=True, exist_ok=False)
+    booster.save_model(str(output / "game-classifier.txt"))
+    shutil.copyfile(source_artifact / "norm.txt", output / "norm.txt")
+    if quality_norm is not None:
+        quality_norm.save_model(str(output / "quality-norm.txt"))
+    write_json(
+        output / "splits.json",
+        {role: sorted({m["account_id"] for m in meta if m["role"] == role}) for role in ROLES},
+    )
+    game_card = {
+        "version": output.name,
+        "kind": "game",
+        "feature_version": FEATURE_VERSION,
+        "pool": pool,
+        "platform": platform,
+        "source_artifact": source_artifact.name,
+        "norm_scale": scale,
+        "quality_scale": quality_scale,
+        "quality_context": QUALITY_CONTEXT,
+        "quality_norm_positions": control_count,
+        "requires_engine": needs_engine,
+        "minimum_engine_positions": MIN_ENGINE_POSITIONS,
+        "features": names,
+        "reference": banded_reference,
+        "band_norms": norms,
+        "minimum_reference": min_band_reference,
+        "percentile_estimator": PERCENTILE_ESTIMATOR,
+        "created_at": time.time(),
+        "accounts_read": accounts,
+        "shared_games_removed": shared,
+        "counts": {role: int((roles == role).sum()) for role in ROLES}
+        | {
+            "training_games": int(fitting.sum()),
+            "training_positive_games": int(labels[fitting].sum()),
+            "reference_games": int(len(reference_margins)),
+            "reference_bands": len(banded_reference),
+        },
+        "label_basis": f"every game inherits its {platform} account's public status; individual games are not labelled",
+        "score_semantics": "held_out_unmarked_reference_game_percentile",
+        "validation": summary_metrics(labels[validation], margins_for(validation)),
+        "test": metrics,
+        "test_by_rating_band": per_band,
+        "titled_stress_test": titled_summary,
+        "promotion": promotion,
+        "feature_gain": [{"feature": name, "gain": float(value)} for name, value in importance],
+        "refinement": {
+            "rounds": rounds,
+            "selected_round": chosen_round,
+            "keep_per_round": REFINEMENT_KEEP,
+            "note": "A ban labels an account, not a game. Each round keeps the games a flagged account is most unusual in and drops the rest from fitting; the round is chosen on validation.",
+        },
+        "timing_seconds": {"complete_from_snapshots": time.perf_counter() - started},
+        "dataset_sha256": hashlib.sha256(
+            json.dumps([m["game_id"] for m in meta], sort_keys=True).encode()
+        ).hexdigest(),
+        "limitations": [
+            "A game inherits its account's status, so a high rank means the game resembles games from flagged accounts, not that this game was assisted.",
+            "Games from one account are correlated; the account-clustered interval is the honest one, and it is wider than the per-game interval.",
+            "Engine agreement is measured on a handful of sampled positions per game at a bounded node count, not a full-depth review.",
+            "Unmarked controls are not verified clean, so the control flag rate is not a true false-positive rate.",
+            "One unusual game is ordinary in normal play; this is a screening aid, not evidence.",
+        ],
+    }
+    write_json(output / "game-card.json", game_card)
+    return game_card
