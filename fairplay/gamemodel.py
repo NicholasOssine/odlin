@@ -20,6 +20,7 @@ from .ml import (
     context_matrix,
     game_residual_features,
     label,
+    summary_metrics,
 )
 from .storage import read_json
 
@@ -71,6 +72,8 @@ GAME_MODEL_FEATURES = (
 )
 MIN_ENGINE_POSITIONS = 3
 MIN_BAND_REFERENCE = 300
+REFINEMENT_ROUNDS = 2
+REFINEMENT_KEEP = 0.5
 MIN_TRAINING_GAMES = 2000
 MIN_POSITIVE_GAMES = 200
 ROLES = ["train", "validation", "reference", "test", "titled", "titled_selection"]
@@ -391,6 +394,23 @@ def collect_rows(
     return [rows[i] for i in keep], [meta[i] for i in keep], accounts, len(shared)
 
 
+def refine_positives(values, labels, owners, fitting, booster, keep=0.5):
+    margins = booster.predict(values, raw_score=True, num_threads=MODEL_JOBS)
+    drop = np.zeros(len(labels), dtype=bool)
+    for owner in {owner for owner, positive, inside in zip(owners, labels, fitting) if positive and inside}:
+        rows = [
+            index
+            for index, (name, positive, inside) in enumerate(zip(owners, labels, fitting))
+            if name == owner and positive and inside
+        ]
+        if len(rows) < 3:
+            continue
+        ranked = sorted(rows, key=lambda index: margins[index], reverse=True)
+        for index in ranked[max(1, int(len(rows) * keep)) :]:
+            drop[index] = True
+    return fitting & ~drop
+
+
 def normalize_rows(rows, meta, engine_dir, fitting, labels):
     norms = band_norms(rows, meta, fitting & (labels == 0))
     for row, info in zip(rows, meta):
@@ -478,4 +498,36 @@ def train_games(
         )
         return model.booster_
 
-    return fit(fitting)
+    booster, rounds = fit(fitting), []
+    candidates = [
+        (
+            summary_metrics(
+                labels[validation],
+                booster.predict(values[validation], raw_score=True, num_threads=MODEL_JOBS),
+            )["pr_auc"],
+            0,
+            booster,
+            fitting,
+        )
+    ]
+    for step in range(1, REFINEMENT_ROUNDS + 1):
+        refined = refine_positives(values, labels, owners, fitting, booster, keep=REFINEMENT_KEEP)
+        if refined.sum() < min_games or labels[refined].sum() < min_positive:
+            break
+        fitting, booster = refined, fit(refined)
+        score = summary_metrics(
+            labels[validation], booster.predict(values[validation], raw_score=True, num_threads=MODEL_JOBS)
+        )["pr_auc"]
+        candidates.append((score, step, booster, fitting))
+    for score, step, _, mask in candidates:
+        rounds.append(
+            {
+                "round": step,
+                "training_games": int(mask.sum()),
+                "positive_games": int(labels[mask].sum()),
+                "validation_pr_auc": score,
+            }
+        )
+    best = max(candidates, key=lambda item: item[0])
+    chosen_round, booster, fitting = best[1], best[2], best[3]
+    return chosen_round, booster, fitting
