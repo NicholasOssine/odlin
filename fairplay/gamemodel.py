@@ -6,6 +6,7 @@ from pathlib import Path
 
 import lightgbm as lgb
 import numpy as np
+from sklearn.metrics import average_precision_score, roc_auc_score
 
 from .features import (
     FEATURE_VERSION,
@@ -20,6 +21,7 @@ from .ml import (
     context_matrix,
     game_residual_features,
     label,
+    reference_threshold,
     summary_metrics,
 )
 from .storage import read_json
@@ -72,6 +74,8 @@ GAME_MODEL_FEATURES = (
 )
 MIN_ENGINE_POSITIONS = 3
 MIN_BAND_REFERENCE = 300
+MAX_BAND_REFERENCE = 3000
+MIN_VALIDATED_BANDS = 2
 REFINEMENT_ROUNDS = 2
 REFINEMENT_KEEP = 0.5
 MIN_TRAINING_GAMES = 2000
@@ -394,6 +398,60 @@ def collect_rows(
     return [rows[i] for i in keep], [meta[i] for i in keep], accounts, len(shared)
 
 
+def clustered_interval(labels, margins, accounts, draws=200, seed=42):
+    rng = np.random.default_rng(seed)
+    accounts = np.asarray(accounts)
+    unique = np.array(sorted(set(accounts.tolist())))
+    index = {}
+    for position, name in enumerate(accounts):
+        index.setdefault(name, []).append(position)
+    index = {name: np.asarray(values) for name, values in index.items()}
+    samples = []
+    for _ in range(draws):
+        picked = np.concatenate([index[name] for name in rng.choice(unique, len(unique))])
+        drawn = labels[picked]
+        if drawn.min() != drawn.max():
+            samples.append(roc_auc_score(drawn, margins[picked]))
+    return np.quantile(samples, [0.025, 0.975]).tolist() if samples else None
+
+
+def operating_points(labels, margins, reference_margins):
+    points = {}
+    for rate in [0.01, 0.02, 0.05]:
+        threshold = reference_threshold(reference_margins, 1 - rate)
+        flagged = margins > threshold
+        positives, controls = flagged[labels == 1], flagged[labels == 0]
+        points[str(rate)] = {
+            "threshold": threshold,
+            "flagged_share_of_positive_games": float(np.mean(positives)) if len(positives) else None,
+            "flagged_share_of_control_games": float(np.mean(controls)) if len(controls) else None,
+        }
+    return points
+
+
+def account_metrics(labels, margins, owners, top=3):
+    accounts, bags = {}, {}
+    for owner, value, outcome in zip(owners, margins, labels):
+        bags.setdefault(owner, []).append(value)
+        accounts[owner] = outcome
+    names = sorted(bags)
+    outcomes = np.array([accounts[name] for name in names])
+    if len(set(outcomes.tolist())) < 2:
+        return None
+    worst = np.array([max(bags[name]) for name in names])
+    best_few = np.array([float(np.mean(sorted(bags[name], reverse=True)[:top])) for name in names])
+    typical = np.array([float(np.mean(bags[name])) for name in names])
+    return {
+        "accounts": len(names),
+        "flagged_accounts": int(outcomes.sum()),
+        "roc_auc_worst_game": float(roc_auc_score(outcomes, worst)),
+        "roc_auc_top3_mean": float(roc_auc_score(outcomes, best_few)),
+        "roc_auc_average_game": float(roc_auc_score(outcomes, typical)),
+        "pr_auc_worst_game": float(average_precision_score(outcomes, worst)),
+        "note": "Account-level separation built from game ranks alone; the account model scores accounts directly and is not this.",
+    }
+
+
 def refine_positives(values, labels, owners, fitting, booster, keep=0.5):
     margins = booster.predict(values, raw_score=True, num_threads=MODEL_JOBS)
     drop = np.zeros(len(labels), dtype=bool)
@@ -409,6 +467,38 @@ def refine_positives(values, labels, owners, fitting, booster, keep=0.5):
         for index in ranked[max(1, int(len(rows) * keep)) :]:
             drop[index] = True
     return fitting & ~drop
+
+
+def promotion_gate(metrics, titled, bands, prevalence):
+    clustered = metrics.get("roc_auc_account_clustered_95") or [0, 0]
+    pr_interval = metrics.get("pr_auc_bootstrap_95") or [0, 0]
+    control_rate = (metrics.get("operating_points", {}).get("0.01", {}) or {}).get(
+        "flagged_share_of_control_games"
+    )
+    checks = {
+        "at_least_2000_test_games": metrics.get(
+            "test_games", metrics.get("unmarked_controls", 0) + metrics.get("positive_proxies", 0)
+        )
+        >= 2000,
+        "at_least_200_flagged_test_games": metrics.get(
+            "test_flagged_games", metrics.get("positive_proxies", 0)
+        )
+        >= 200,
+        "at_least_100_test_accounts": metrics.get("accounts", 0) >= 100,
+        "account_clustered_roc_auc_lower_95_at_least_0_55": clustered[0] >= 0.55,
+        "pr_auc_lower_95_above_prevalence": pr_interval[0] > prevalence,
+        "control_games_flagged_at_1pct_threshold_at_most_2pct": control_rate is not None
+        and control_rate <= 0.02,
+        "titled_games_flagged_at_99th_at_most_5pct": (titled.get("flagged_share_at_99th") is None)
+        or titled["flagged_share_at_99th"] <= 0.05,
+        "at_least_two_reference_rating_bands": bands >= MIN_VALIDATED_BANDS,
+    }
+    return {
+        "eligible": all(checks.values()),
+        "checks": checks,
+        "test_prevalence": round(prevalence, 4),
+        "note": "Engineering gate for local experimental activation. A game rank is screening context, never proof about one game.",
+    }
 
 
 def normalize_rows(rows, meta, engine_dir, fitting, labels):
@@ -530,4 +620,64 @@ def train_games(
         )
     best = max(candidates, key=lambda item: item[0])
     chosen_round, booster, fitting = best[1], best[2], best[3]
-    return chosen_round, booster, fitting
+
+    def margins_for(mask):
+        return booster.predict(values[mask], raw_score=True, num_threads=MODEL_JOBS)
+
+    reference = (roles == "reference") & ~titled & (labels == 0)
+    reference_margins = margins_for(reference)
+    banded_reference = {}
+    for edge in sorted({band(m["rating"]) for m, keep in zip(meta, reference) if keep and m["rating"]}):
+        inside = np.array(
+            [bool(keep and m["rating"] and band(m["rating"]) == edge) for m, keep in zip(meta, reference)]
+        )
+        margins = np.sort(margins_for(inside))
+        if len(margins) >= min_band_reference:
+            if len(margins) > MAX_BAND_REFERENCE:
+                margins = margins[np.linspace(0, len(margins) - 1, MAX_BAND_REFERENCE).astype(int)]
+            banded_reference[str(edge)] = [float(value) for value in margins]
+    if len(banded_reference) < MIN_VALIDATED_BANDS:
+        raise ValueError(
+            f"Need {min_band_reference} reference games in at least {MIN_VALIDATED_BANDS} rating bands; found {len(banded_reference)}."
+        )
+    test = (roles == "test") & ~titled
+    test_margins, test_labels = margins_for(test), labels[test]
+    metrics = summary_metrics(test_labels, test_margins)
+    metrics["roc_auc_account_clustered_95"] = clustered_interval(test_labels, test_margins, owners[test])
+    metrics["operating_points"] = operating_points(test_labels, test_margins, reference_margins)
+    metrics["test_games"] = int(len(test_labels))
+    metrics["test_flagged_games"] = int(test_labels.sum())
+    metrics["accounts"] = int(len(set(owners[test])))
+    metrics["account_level"] = account_metrics(test_labels, test_margins, owners[test])
+    metrics["positive_accounts"] = int(len(set(owners[test][test_labels == 1])))
+    per_band = {}
+    for edge in sorted({band(m["rating"]) for m, keep in zip(meta, test) if keep and m["rating"]}):
+        inside = np.array(
+            [keep and m["rating"] is not None and band(m["rating"]) == edge for m, keep in zip(meta, test)]
+        )
+        if inside.sum():
+            per_band[str(edge)] = summary_metrics(
+                labels[inside], booster.predict(values[inside], raw_score=True, num_threads=MODEL_JOBS)
+            )
+    selection_accounts = titled_halves(meta)
+    chose = np.array([info["account_id"] in selection_accounts for info in meta])
+    titled_selection = titled & chose
+    titled_mask = titled & ~chose
+    titled_margins = margins_for(titled_mask) if titled_mask.sum() else np.array([])
+    threshold_99 = reference_threshold(reference_margins, 0.99)
+    selection_margins = margins_for(titled_selection) if titled_selection.sum() else np.array([])
+    titled_summary = {
+        "games": int(titled_mask.sum()),
+        "flagged_share_at_99th": float(np.mean(titled_margins > threshold_99))
+        if len(titled_margins)
+        else None,
+        "selection_half_games": int(titled_selection.sum()),
+        "selection_half_flagged_share_at_99th": float(np.mean(selection_margins > threshold_99))
+        if len(selection_margins)
+        else None,
+        "note": "Titled accounts are split by account: one half is available for tuning, this stress share is the untouched half.",
+    }
+    promotion = promotion_gate(
+        metrics, titled_summary, len(banded_reference), float(np.mean(test_labels)) if len(test_labels) else 0
+    )
+    return metrics, per_band, titled_summary, promotion
