@@ -522,6 +522,18 @@ def normalize_rows(rows, meta, engine_dir, fitting, labels):
     return norms, quality_norm, quality_scale, len(control_positions)
 
 
+def transfer_rows(cache, engine_dir):
+    blob = json.loads(Path(cache).read_text(encoding="utf-8"))
+    rows, meta = blob["rows"], blob["meta"]
+    roles = np.array([info["role"] for info in meta])
+    labels = np.array([info["label"] for info in meta])
+    titled = np.array([info["titled"] for info in meta])
+    fitting = (roles == "train") & ~titled
+    normalize_rows(rows, meta, Path(engine_dir), fitting, labels)
+    keep = [index for index, use in enumerate(fitting) if use]
+    return [rows[index] for index in keep], [dict(meta[index], transferred=True) for index in keep]
+
+
 def train_games(
     dataset: Path,
     engine_dir: Path,
@@ -536,6 +548,8 @@ def train_games(
     min_band_reference=MIN_BAND_REFERENCE,
     features=None,
     cache=None,
+    transfer_cache=None,
+    transfer_engine_dir=None,
 ):
     started = time.perf_counter()
     card = read_json(source_artifact / "model-card.json")
@@ -559,6 +573,17 @@ def train_games(
     norms, quality_norm, quality_scale, control_count = normalize_rows(
         rows, meta, engine_dir, fitting, labels
     )
+    borrowed = 0
+    if transfer_cache:
+        extra_rows, extra_meta = transfer_rows(transfer_cache, transfer_engine_dir or engine_dir)
+        borrowed = len(extra_rows)
+        rows, meta = rows + extra_rows, meta + extra_meta
+        roles = np.concatenate([roles, np.array(["train"] * borrowed)])
+        labels = np.concatenate([labels, np.array([info["label"] for info in extra_meta])])
+        owners = np.concatenate([owners, np.array([info["account_id"] for info in extra_meta])])
+        titled = np.concatenate([titled, np.zeros(borrowed, dtype=bool)])
+        fitting = np.concatenate([fitting, np.ones(borrowed, dtype=bool)])
+        validation = np.concatenate([validation, np.zeros(borrowed, dtype=bool)])
     values = matrix(rows, names)
     if fitting.sum() < min_games or labels[fitting].sum() < min_positive:
         raise ValueError(
@@ -705,6 +730,7 @@ def train_games(
         "quality_scale": quality_scale,
         "quality_context": QUALITY_CONTEXT,
         "quality_norm_positions": control_count,
+        "transferred_training_games": borrowed,
         "requires_engine": needs_engine,
         "minimum_engine_positions": MIN_ENGINE_POSITIONS,
         "features": names,
