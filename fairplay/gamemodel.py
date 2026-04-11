@@ -10,6 +10,7 @@ import lightgbm as lgb
 import numpy as np
 from sklearn.metrics import average_precision_score, roc_auc_score
 
+from .engine_features import analyze_position, open_engine
 from .features import (
     FEATURE_VERSION,
     GAME_FEATURES,
@@ -25,6 +26,9 @@ from .ml import (
     context_matrix,
     game_residual_features,
     label,
+    percentile,
+    percentile_interval,
+    reference_spread,
     reference_threshold,
     summary_metrics,
 )
@@ -106,6 +110,18 @@ GAME_MODEL_PHRASES = dict(GAME_PHRASES) | {
     "game_spread_over_budget": "Timing spread against the clock available",
     "game_long_think_share": "Long thinks for this time control",
     "game_snap_move_share": "Snap moves for this time control",
+}
+VARIANTS = {
+    "full": lambda: GAME_MODEL_FEATURES,
+    "rating-blind": lambda: [name for name in GAME_MODEL_FEATURES if name not in GAME_CONTEXT_FEATURES],
+    "no-quality-norm": lambda: [
+        name for name in GAME_MODEL_FEATURES if name not in GAME_CONTEXT_FEATURES + GAME_QUALITY_FEATURES
+    ],
+    "no-tempo": lambda: [
+        name for name in GAME_MODEL_FEATURES if name not in GAME_CONTEXT_FEATURES + GAME_TEMPO_FEATURES
+    ],
+    "band-relative": lambda: GAME_FEATURES + GAME_BAND_FEATURES,
+    "timing-only": lambda: list(GAME_FEATURES),
 }
 MIN_ENGINE_POSITIONS = 3
 MIN_BAND_REFERENCE = 300
@@ -833,6 +849,61 @@ class GameScorer:
             "contributions": [],
         }
 
+    def score(self, game, engine=None):
+        if not game_eligibility(game):
+            return self.blank("insufficient_data")
+        needs_engine = self.card.get("requires_engine", True)
+        reviewed = []
+        if needs_engine:
+            sampled = game.get("engine_positions") or []
+            if len(sampled) < self.card["minimum_engine_positions"]:
+                return self.blank("insufficient_data")
+            if engine is not None:
+                for position in sampled:
+                    try:
+                        row = analyze_position(engine, position)
+                    except Exception:
+                        row = None
+                    if row:
+                        reviewed.append(row)
+            if len(reviewed) < self.card["minimum_engine_positions"]:
+                return self.blank("engine_unavailable")
+        rating = game.get("rating")
+        reference = self.card["reference"].get(str(band(rating))) if rating else None
+        if not reference or len(reference) < self.card["minimum_reference"]:
+            return self.blank("insufficient_reference")
+        row = apply_band_norms(
+            game_row(game, reviewed, self.norm, self.card["norm_scale"]), rating, self.card["band_norms"]
+        )
+        row.update(quality_features(reviewed, self.quality, self.card.get("quality_scale")))
+        contributions = self.model.predict(
+            matrix([row], self.card["features"]), pred_contrib=True, num_threads=MODEL_JOBS
+        )[0]
+        margin = float(sum(contributions))
+        result = self.blank("experimental", reference)
+        result["rating_band"] = [band(rating), band(rating) + 399]
+        result.update(
+            score=round(percentile(margin, reference, self.card.get("percentile_estimator", "midrank")), 1),
+            score_interval_95=percentile_interval(margin, reference),
+            margin=margin,
+            reference_distribution=reference_spread(margin, reference),
+            engine_positions=len(reviewed),
+            contributions=sorted(
+                [
+                    {
+                        "feature": name,
+                        "label": GAME_MODEL_PHRASES.get(name, name.replace("_", " ")),
+                        "value": row.get(name),
+                        "contribution": float(value),
+                    }
+                    for name, value in zip(self.card["features"], contributions[:-1])
+                ],
+                key=lambda item: abs(item["contribution"]),
+                reverse=True,
+            )[:6],
+        )
+        return result
+
 
 def model_summary(scorer):
     if scorer is None:
@@ -863,3 +934,10 @@ def active_game_scorer(pool, platform="chess.com", artifacts=ARTIFACTS):
     if directory.parent != artifacts.resolve():
         raise ValueError("Invalid active game artifact path")
     return GameScorer(directory)
+
+
+def review_engine():
+    try:
+        return open_engine()
+    except (FileNotFoundError, OSError, ValueError):
+        return None
