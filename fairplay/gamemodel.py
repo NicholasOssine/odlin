@@ -13,6 +13,7 @@ from sklearn.metrics import average_precision_score, roc_auc_score
 from .features import (
     FEATURE_VERSION,
     GAME_FEATURES,
+    GAME_PHRASES,
     GAME_RESIDUALS,
     game_eligibility,
     game_features,
@@ -27,7 +28,7 @@ from .ml import (
     reference_threshold,
     summary_metrics,
 )
-from .storage import read_json, write_json
+from .storage import ARTIFACTS, read_json, write_json
 
 GAME_ENGINE_FEATURES = [
     "game_top1_share",
@@ -75,6 +76,37 @@ GAME_MODEL_FEATURES = (
     + GAME_QUALITY_FEATURES
     + GAME_TEMPO_FEATURES
 )
+GAME_MODEL_PHRASES = dict(GAME_PHRASES) | {
+    "game_top1_share": "Engine's first choice, often",
+    "game_top3_share": "Inside the engine's top three",
+    "game_mean_cp_loss": "Little evaluation given away",
+    "game_median_cp_loss": "Typical move near best",
+    "game_max_cp_loss": "No real mistakes",
+    "game_clean_share": "Almost every move near best",
+    "game_only_move_match": "Found the only good move",
+    "game_top1_streak": "Long run of best moves",
+    "game_quality_time_correlation": "Quality unrelated to time spent",
+    "game_quality_branch_correlation": "Quality unrelated to difficulty",
+    "game_rating": "Rating level",
+    "game_rating_gap": "Rating difference",
+    "game_top1_share_for_rating": "More first choices than this rating plays",
+    "game_top3_share_for_rating": "More top-three moves than this rating plays",
+    "game_mean_cp_loss_for_rating": "Loses less than this rating usually does",
+    "game_median_cp_loss_for_rating": "Typical move better than this rating plays",
+    "game_clean_share_for_rating": "More near-best moves than this rating plays",
+    "game_only_move_match_for_rating": "Finds only-moves more than this rating does",
+    "game_quality_mean": "Played above this rating for the difficulty",
+    "game_quality_std": "Uneven quality across the game",
+    "game_quality_q90": "Best moments far above this rating",
+    "game_better_than_expected_share": "Many moves better than expected",
+    "game_quality_streak": "Long run of better-than-expected moves",
+    "game_base_seconds": "Starting clock",
+    "game_increment": "Increment",
+    "game_median_over_budget": "Pace against the clock available",
+    "game_spread_over_budget": "Timing spread against the clock available",
+    "game_long_think_share": "Long thinks for this time control",
+    "game_snap_move_share": "Snap moves for this time control",
+}
 MIN_ENGINE_POSITIONS = 3
 MIN_BAND_REFERENCE = 300
 MAX_BAND_REFERENCE = 3000
@@ -776,3 +808,58 @@ def train_games(
     }
     write_json(output / "game-card.json", game_card)
     return game_card
+
+
+class GameScorer:
+    def __init__(self, directory: Path):
+        self.card = read_json(directory / "game-card.json")
+        if (
+            not self.card
+            or self.card.get("feature_version") != FEATURE_VERSION
+            or self.card.get("kind") != "game"
+        ):
+            raise ValueError("Invalid or incompatible game artifact")
+        self.norm = lgb.Booster(model_file=str(directory / "norm.txt"))
+        self.model = lgb.Booster(model_file=str(directory / "game-classifier.txt"))
+        quality = directory / "quality-norm.txt"
+        self.quality = lgb.Booster(model_file=str(quality)) if quality.exists() else None
+
+    def blank(self, state, reference=()):
+        return {
+            "score": None,
+            "state": state,
+            "model_version": self.card["version"],
+            "reference_count": len(reference),
+            "contributions": [],
+        }
+
+
+def model_summary(scorer):
+    if scorer is None:
+        return None
+    test = scorer.card.get("test", {})
+    account = test.get("account_level") or {}
+    return {
+        "version": scorer.card["version"],
+        "pool": scorer.card["pool"],
+        "per_game_roc_auc": test.get("roc_auc"),
+        "account_worst_game_roc_auc": account.get("roc_auc_worst_game"),
+        "operating_points": {
+            rate: {
+                "flagged_share_of_positive_games": point.get("flagged_share_of_positive_games"),
+                "flagged_share_of_control_games": point.get("flagged_share_of_control_games"),
+            }
+            for rate, point in (test.get("operating_points") or {}).items()
+        },
+        "note": "Measured on held-out games from accounts the model never saw. A single game's rank is screening context, not evidence.",
+    }
+
+
+def active_game_scorer(pool, platform="chess.com", artifacts=ARTIFACTS):
+    active = read_json(artifacts / f"active-game-{platform}-{pool}.json")
+    if not active:
+        return None
+    directory = (artifacts / active["version"]).resolve()
+    if directory.parent != artifacts.resolve():
+        raise ValueError("Invalid active game artifact path")
+    return GameScorer(directory)
