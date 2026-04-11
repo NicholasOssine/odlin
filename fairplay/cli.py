@@ -10,6 +10,8 @@ from pathlib import Path
 
 from .chesscom import ChessCom, SourceError
 from .features import FEATURE_VERSION, score_eligibility, snapshot
+from .gamemodel import VARIANTS as GAME_VARIANTS
+from .gamemodel import GameScorer, train_games
 from .lichess import BULK_ACCOUNTS, Lichess, normalize_username
 from .ml import Scorer, active_scorer, band, label, train
 from .reports import build_report
@@ -133,6 +135,64 @@ def discover(args):
                 "checked": len(statuses),
                 "closure_proxies": statuses.count("closed:fair_play_violations"),
                 "closure_yield": statuses.count("closed:fair_play_violations") / max(1, len(statuses)),
+                "checkpoint": str(args.output),
+            },
+            indent=2,
+        )
+    )
+
+
+def seed_controls(args):
+    state = read_json(
+        args.output,
+        {"candidates": {}, "seeds_done": [], "seeds_failed": {}, "checked": {}, "created_at": time.time()},
+    )
+    with ChessCom() as client:
+        for username in names(args.seeds):
+            if len(state["checked"]) >= args.limit:
+                break
+            if username in state["checked"] or username in state["seeds_failed"]:
+                continue
+            try:
+                profile = client.get(f"/player/{username}")
+                stats = client.get(f"/player/{username}/stats")
+                rating = ((stats.get(f"chess_{args.pool}") or {}).get("last") or {}).get("rating")
+                if rating is None:
+                    state["seeds_failed"][username] = {"code": "no_pool_rating", "observed_at": time.time()}
+                else:
+                    rating_band = band(rating)
+                    state["candidates"][username] = {
+                        "rating_band": rating_band,
+                        "seed": username,
+                        "pool": args.pool,
+                        "provenance": [
+                            {
+                                "seed": username,
+                                "frame": "direct_seed_stress_control",
+                                "rating_band": rating_band,
+                                "pool": args.pool,
+                            }
+                        ],
+                    }
+                    state["checked"][username] = {
+                        "status": profile.get("status"),
+                        "observed_at": client.observations[-1]["fetched_at"],
+                        "title": profile.get("title"),
+                        "rating_band": rating_band,
+                        "discovery_seed": username,
+                        "provenance": state["candidates"][username]["provenance"],
+                    }
+            except SourceError as exc:
+                if exc.code not in {"not_found", "budget_exceeded"}:
+                    write_json(args.output, state)
+                    raise
+                state["seeds_failed"][username] = {"code": exc.code, "observed_at": time.time()}
+            write_json(args.output, state)
+    print(
+        json.dumps(
+            {
+                "checked": len(state["checked"]),
+                "titled": sum(bool(v.get("title")) for v in state["checked"].values()),
                 "checkpoint": str(args.output),
             },
             indent=2,
@@ -512,6 +572,42 @@ def main():
         help="ISO dates; otherwise uses explicitly retrospective account splits",
     )
     fitting.add_argument("--window-games", type=int)
+    game_fitting = sub.add_parser(
+        "train-games", help="Fit a game-level classifier from full snapshots and engine sidecars"
+    )
+    game_fitting.add_argument("--dataset", type=Path, default=DATA / "rapid-snapshots")
+    game_fitting.add_argument("--engine-dataset", type=Path, default=DATA / "rapid-engine-v3")
+    game_fitting.add_argument(
+        "--source", required=True, help="Account artifact whose timing norm and scale this game model reuses"
+    )
+    game_fitting.add_argument("--pool", choices=["rapid", "blitz"], default="rapid")
+    game_fitting.add_argument("--platform", choices=["chess.com", "lichess"], default="chess.com")
+    game_fitting.add_argument("--version", default=datetime.now(timezone.utc).strftime("game-%Y%m%d-%H%M%S"))
+    game_fitting.add_argument("--limit", type=int, help="Read only the first N snapshots; for pilots")
+    game_fitting.add_argument(
+        "--variant",
+        choices=sorted(GAME_VARIANTS),
+        default="rating-blind",
+        help="Feature set; the default withholds raw rating so the model cannot profile by strength",
+    )
+    game_fitting.add_argument("--cache", type=Path, help="Reuse or write collected per-game rows")
+    game_fitting.add_argument(
+        "--transfer-cache",
+        type=Path,
+        help="Borrow another pool's training games; validation, reference and test stay in this pool",
+    )
+    game_fitting.add_argument(
+        "--transfer-engine-dataset", type=Path, help="Engine sidecars for the borrowed pool"
+    )
+    game_activate = sub.add_parser(
+        "activate-game", help="Opt into a locally trained game model after reviewing its card"
+    )
+    game_activate.add_argument("version")
+    game_activate.add_argument(
+        "--allow-unvalidated",
+        action="store_true",
+        help="Activate as explicitly experimental even if the promotion gate fails",
+    )
     activate = sub.add_parser(
         "activate", help="Opt into a locally trained research model after reviewing its model card"
     )
@@ -578,6 +674,57 @@ def main():
                     {k: card[k] for k in ["version", "classifier", "test", "timing_seconds", "limitations"]},
                     indent=2,
                 )
+            )
+        elif args.command == "train-games":
+            output = (ARTIFACTS / args.version).resolve()
+            source = (ARTIFACTS / args.source).resolve()
+            if output.parent != ARTIFACTS.resolve() or source.parent != ARTIFACTS.resolve():
+                raise ValueError("Version and source must be simple directory names")
+            card = train_games(
+                args.dataset,
+                args.engine_dataset,
+                source,
+                output,
+                args.pool,
+                args.platform,
+                on_progress=lambda index, total, rows: print(
+                    f"{index}/{total} snapshots, {rows} games", flush=True
+                ),
+                limit=args.limit,
+                features=GAME_VARIANTS[args.variant](),
+                cache=args.cache,
+                transfer_cache=args.transfer_cache,
+                transfer_engine_dir=args.transfer_engine_dataset,
+            )
+            print(
+                json.dumps(
+                    {
+                        k: card[k]
+                        for k in [
+                            "version",
+                            "counts",
+                            "validation",
+                            "test",
+                            "titled_stress_test",
+                            "limitations",
+                        ]
+                    },
+                    indent=2,
+                )
+            )
+        elif args.command == "activate-game":
+            directory = (ARTIFACTS / args.version).resolve()
+            if directory.parent != ARTIFACTS.resolve():
+                raise ValueError("Invalid model version")
+            scorer = GameScorer(directory)
+            if not scorer.card.get("promotion", {}).get("eligible") and not args.allow_unvalidated:
+                raise ValueError("Game candidate failed the promotion gate and cannot be activated.")
+            write_json(
+                ARTIFACTS / f"active-game-{scorer.card['platform']}-{scorer.card['pool']}.json",
+                {"version": args.version},
+            )
+            print(
+                "Game model activated for local research. Ranks stay experimental and abstain without an engine."
             )
         elif args.command == "activate":
             directory = (ARTIFACTS / args.version).resolve()
