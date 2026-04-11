@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import html
 import io
 import os
 import re
@@ -10,34 +12,108 @@ from urllib.parse import urlparse
 import chess
 import chess.engine
 import chess.pgn
+import httpx
 
 from .chesscom import ChessCom, SourceError
 from .features import game_eligibility, game_features, move_rows, parse_game
 from .lichess import Lichess
-from .storage import DATA, read_json
+from .storage import DATA, read_json, write_json
+
+ARCHIVE_SEARCH_MONTHS = 36
 
 ENGINE_PLIES = 60
 ENGINE_BUDGET = 25.0
 ENGINE_DEPTH = 12
 
 
+def normalize_game_reference(value: str) -> str:
+    text = value.strip()
+    chesscom = re.search(r"(?is)(?:www\.)?chess\.com\b.{0,280}?\b(\d{5,20})\b", text)
+    if chesscom:
+        return f"https://www.chess.com/game/live/{chesscom.group(1)}"
+    lichess = re.search(
+        r"(?i)(?:www\.)?lichess\.org/(?:analysis/(?:standard/)?)?([a-z0-9]{8})(?:[a-z0-9]{4})?", text
+    )
+    if lichess:
+        return f"https://lichess.org/{lichess.group(1)}"
+    if re.fullmatch(r"[a-zA-Z0-9]{8}(?:[a-zA-Z0-9]{4})?", text):
+        return f"https://lichess.org/{text[:8]}"
+    raise ValueError("Paste a Chess.com or Lichess game link.")
+
+
 def platform_of(url: str) -> str:
-    host = urlparse(url.strip()).netloc.lower() if "://" in url else ""
+    normalized = normalize_game_reference(url)
+    host = urlparse(normalized).netloc.lower()
     if host in {"lichess.org", "www.lichess.org"}:
         return "lichess"
     if host in {"www.chess.com", "chess.com"}:
         return "chess.com"
-    if re.fullmatch(r"[a-zA-Z0-9]{8}([a-zA-Z0-9]{4})?", url.strip()):
-        return "lichess"
     raise ValueError("Paste a lichess.org or chess.com game URL.")
 
 
 def chesscom_id(url: str) -> str:
-    parsed = urlparse(url.strip())
-    match = re.fullmatch(r"/(?:game|live|analysis(?:/game)?)/(?:live|daily)/(\d+)/?", parsed.path)
+    parsed = urlparse(normalize_game_reference(url))
+    match = re.fullmatch(r"/game/live/(\d{5,20})", parsed.path)
     if not match:
         raise ValueError("Use a Chess.com game URL, for example https://www.chess.com/game/live/123456789.")
     return match.group(1)
+
+
+def chesscom_game_metadata(identity: str, data_dir=DATA):
+    cache = data_dir / "game-pages" / f"{identity}.json"
+    stored = read_json(cache)
+    if stored and time.time() - stored.get("fetched_at", 0) < 86400:
+        return stored
+    callback = f"https://www.chess.com/callback/live/game/{identity}"
+    headers = {"User-Agent": "FairplayLab/0.1 (public game analysis)", "Accept": "application/json"}
+    try:
+        response = httpx.get(callback, timeout=12, follow_redirects=False, headers=headers)
+        if response.status_code == 200 and len(response.content) <= 1_000_000:
+            payload = response.json()
+            game = payload.get("game") or {}
+            headers_data = game.get("pgnHeaders") or {}
+            players = [str(headers_data.get(colour, "")).lower() for colour in ("White", "Black")]
+            players = [name for name in players if re.fullmatch(r"[a-zA-Z0-9_-]{2,50}", name)]
+            date = str(headers_data.get("Date", ""))
+            month = date[:7].replace(".", "/") if re.fullmatch(r"\d{4}\.\d{2}\.\d{2}", date) else None
+            if len(players) == 2:
+                record = {"players": players, "month": month, "fetched_at": time.time()}
+                write_json(cache, record)
+                return record
+    except (httpx.HTTPError, ValueError, TypeError, AttributeError):
+        pass
+    target = f"https://www.chess.com/game/live/{identity}"
+    try:
+        response = httpx.get(
+            target,
+            timeout=12,
+            follow_redirects=False,
+            headers={"User-Agent": "FairplayLab/0.1 (local public-history research)", "Accept": "text/html"},
+        )
+        if response.status_code != 200 or len(response.content) > 1_000_000:
+            return []
+        title = html.unescape(
+            (re.search(r"<title[^>]*>(.*?)</title>", response.text, re.I | re.S) or [None, ""])[1]
+        )
+        match = re.search(
+            r"Chess:\s*([a-zA-Z0-9_-]{2,50})\s+vs\s+([a-zA-Z0-9_-]{2,50})\s*-\s*Chess\.com", title, re.I
+        )
+        players = [match.group(1).lower(), match.group(2).lower()] if match else []
+        record = {
+            "url_sha256": hashlib.sha256(target.encode()).hexdigest(),
+            "players": players,
+            "month": None,
+            "fetched_at": time.time(),
+        }
+        if players:
+            write_json(cache, record)
+        return record
+    except httpx.HTTPError:
+        return {"players": [], "month": None}
+
+
+def chesscom_players(identity: str, data_dir=DATA):
+    return chesscom_game_metadata(identity, data_dir).get("players", [])
 
 
 def remembered_player(identity, data_dir):
@@ -53,23 +129,41 @@ def remembered_player(identity, data_dir):
 
 
 def load_game(url: str, username=None, data_dir=DATA):
+    url = normalize_game_reference(url)
     platform = platform_of(url)
     if platform == "lichess":
         with Lichess(data_dir) as source:
             return platform, source.game(url), source.observations.copy()
     identity = chesscom_id(url)
-    username = username or remembered_player(identity, data_dir)
-    if not username:
+    metadata = chesscom_game_metadata(identity, data_dir)
+    candidates = [
+        name
+        for name in [remembered_player(identity, data_dir), *metadata.get("players", []), username]
+        if name
+    ]
+    candidates = list(dict.fromkeys(candidates))
+    if not candidates:
         raise SourceError(
-            "Chess.com publishes games only inside a player's monthly archive. Add either player's username above.",
-            "username_required",
+            "That public Chess.com game could not be found. Check the game ID and try again.", "not_found"
         )
     with ChessCom(data_dir) as source:
-        history = source.history(username)
-        for raw in history["games"]:
-            if str(raw.get("url", "")).rstrip("/").endswith(identity):
+        for candidate in candidates:
+            if metadata.get("month"):
+                path = f"/player/{candidate}/games/{metadata['month']}"
+                try:
+                    for raw in source.get(path, ttl=7 * 86400).get("games", []):
+                        if str(raw.get("url", "")).rstrip("/").endswith(identity):
+                            return platform, raw, source.observations.copy()
+                except SourceError as exc:
+                    if exc.code != "not_found":
+                        raise
+            raw = source.find_game(candidate, identity, months=ARCHIVE_SEARCH_MONTHS)
+            if raw:
                 return platform, raw, source.observations.copy()
-    raise SourceError("That game is not in the player's last three monthly archives.", "not_found")
+    raise SourceError(
+        f"That game is not in the inferred players' public archives from the last {ARCHIVE_SEARCH_MONTHS} months.",
+        "not_found",
+    )
 
 
 def engine_path():
