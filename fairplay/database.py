@@ -12,6 +12,7 @@ import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
+SESSION_DAYS = 30
 EMAIL = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
 
 
@@ -163,3 +164,35 @@ def authenticate(data_dir: Path, email: str, password: str):
     with connection(data_dir) as db:
         row = db.execute("SELECT * FROM users WHERE email=?", (email,)).fetchone()
     return row if row and verify_password(password, row["password_hash"]) else None
+
+
+def token_hash(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def create_session(data_dir: Path, user_id: str):
+    token = secrets.token_urlsafe(40)
+    now = time.time()
+    with connection(data_dir) as db:
+        db.execute("DELETE FROM sessions WHERE expires_at < ?", (now,))
+        db.execute(
+            "INSERT INTO sessions(token_hash,user_id,created_at,expires_at) VALUES(?,?,?,?)",
+            (token_hash(token), user_id, now, now + SESSION_DAYS * 86400),
+        )
+    return token
+
+
+def delete_session(data_dir: Path, token: str | None):
+    if token:
+        with connection(data_dir) as db:
+            db.execute("DELETE FROM sessions WHERE token_hash=?", (token_hash(token),))
+
+
+def session_user(data_dir: Path, token: str | None):
+    if not token:
+        return None
+    with connection(data_dir) as db:
+        return db.execute(
+            "SELECT users.* FROM sessions JOIN users ON users.id=sessions.user_id WHERE sessions.token_hash=? AND sessions.expires_at>?",
+            (token_hash(token), time.time()),
+        ).fetchone()
