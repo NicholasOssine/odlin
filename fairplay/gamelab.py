@@ -3,10 +3,13 @@ from __future__ import annotations
 import hashlib
 import html
 import io
+import math
 import os
 import re
 import shutil
+import statistics
 import time
+from contextlib import nullcontext
 from urllib.parse import urlparse
 
 import chess
@@ -20,10 +23,9 @@ from .lichess import Lichess
 from .storage import DATA, read_json, write_json
 
 ARCHIVE_SEARCH_MONTHS = 36
-
-ENGINE_PLIES = 60
-ENGINE_BUDGET = 25.0
-ENGINE_DEPTH = 12
+ENGINE_PLIES = 500
+ENGINE_BUDGET = 45.0
+ENGINE_DEPTH = 10
 
 
 def normalize_game_reference(value: str) -> str:
@@ -170,32 +172,124 @@ def engine_path():
     return os.environ.get("FAIRPLAY_STOCKFISH") or shutil.which("stockfish")
 
 
-def engine_review(raw, username, path=None, plies=ENGINE_PLIES, budget=ENGINE_BUDGET):
-    path = path or engine_path()
-    if not path:
-        return {"available": False, "reason": "No UCI engine configured. Set FAIRPLAY_STOCKFISH to enable."}
+def clear_gap_threshold(rating):
+    return max(80, min(260, 260 - (max(800, min(2300, rating)) - 800) * 0.12))
+
+
+def captured_value(board, move):
+    if board.is_en_passant(move):
+        return 1
+    piece = board.piece_at(move.to_square)
+    return (
+        {chess.PAWN: 1, chess.KNIGHT: 3, chess.BISHOP: 3, chess.ROOK: 5, chess.QUEEN: 9}.get(
+            piece.piece_type, 0
+        )
+        if piece
+        else 0
+    )
+
+
+def clear_choice_reason(board, best_move, best_gap, best_mate, rating, legal_moves):
+    if legal_moves == 1:
+        return "only legal move"
+    mate_limit = 1 if rating < 1200 else 2 if rating < 1600 else 3 if rating < 2000 else 4
+    if best_mate is not None and 0 < best_mate <= mate_limit:
+        return f"mate in {best_mate}"
+    threshold = clear_gap_threshold(rating)
+    if best_gap is not None and best_gap >= threshold:
+        return "one move preserves the evaluation"
+    if best_gap is not None and best_gap >= threshold * 0.6 and captured_value(board, best_move) >= 3:
+        return "clearly winning capture"
+    return None
+
+
+def board_positions(raw):
     game = chess.pgn.read_game(io.StringIO(raw.get("pgn", "")))
     if not game:
+        return []
+    board = game.board()
+    positions = [{"ply": 0, "fen": board.fen(), "san": "Start"}]
+    for node in game.mainline():
+        if len(positions) > 1000:
+            break
+        san = board.san(node.move)
+        board.push(node.move)
+        positions.append({"ply": board.ply(), "fen": board.fen(), "san": san})
+    return positions
+
+
+def engine_review(raw, username, game=None, path=None, plies=ENGINE_PLIES, budget=ENGINE_BUDGET, handle=None):
+    path = path or engine_path()
+    if not path and handle is None:
+        return {"available": False, "reason": "No UCI engine configured. Set FAIRPLAY_STOCKFISH to enable."}
+    pgn_game = chess.pgn.read_game(io.StringIO(raw.get("pgn", "")))
+    if not pgn_game:
         return {"available": False, "reason": "The game could not be replayed."}
+    parsed = game or parse_game(raw, username)
+    timings = {
+        move["ply"]: move for move in (parsed or {}).get("display_moves", (parsed or {}).get("moves", []))
+    }
     colour = chess.WHITE if raw.get("white", {}).get("username", "").lower() == username else chess.BLACK
+    rating = int((parsed or {}).get("rating") or 1600)
     started, reviewed, results = time.monotonic(), 0, []
+    expected_moves = min(plies, int((parsed or {}).get("total_moves") or plies))
     try:
-        with chess.engine.SimpleEngine.popen_uci(path) as engine:
+        with (
+            nullcontext(handle) if handle is not None else chess.engine.SimpleEngine.popen_uci(path) as engine
+        ):
             name = engine.id.get("name", "engine")
             limit = chess.engine.Limit(depth=ENGINE_DEPTH)
-            board = game.board()
-            for node in game.mainline():
+            board = pgn_game.board()
+            for node in pgn_game.mainline():
                 move = node.move
+                ply = board.ply() + 1
                 if board.turn == colour and reviewed < plies and time.monotonic() - started < budget:
-                    best = engine.analyse(board, limit)
-                    top = best.get("pv", [None])[0]
-                    score = best["score"].pov(colour).score(mate_score=2000)
-                    if move == top:
-                        loss = 0
+                    lines = engine.analyse(board, limit, multipv=min(5, board.legal_moves.count()))
+                    lines = lines if isinstance(lines, list) else [lines]
+                    candidates = [(line["score"].pov(colour), line.get("pv", [None])[0]) for line in lines]
+                    candidates = [
+                        (score, candidate)
+                        for score, candidate in candidates
+                        if candidate is not None and score.score(mate_score=2000) is not None
+                    ]
+                    if not candidates:
+                        board.push(move)
+                        continue
+                    best_score, top = candidates[0]
+                    rank = next(
+                        (index + 1 for index, (_, candidate) in enumerate(candidates) if candidate == move),
+                        None,
+                    )
+                    if rank:
+                        played_score = candidates[rank - 1][0].score(mate_score=2000)
                     else:
                         played = engine.analyse(board, limit, root_moves=[move])
-                        loss = max(0, score - played["score"].pov(colour).score(mate_score=2000))
-                    results.append({"ply": board.ply() + 1, "match": move == top, "loss": int(loss)})
+                        played_score = played["score"].pov(colour).score(mate_score=2000)
+                    numeric_best = best_score.score(mate_score=2000)
+                    loss = max(0, numeric_best - played_score) if played_score is not None else 2000
+                    second = candidates[1][0].score(mate_score=2000) if len(candidates) > 1 else None
+                    best_gap = max(0, numeric_best - second) if second is not None else None
+                    best_mate = best_score.mate()
+                    reason = clear_choice_reason(
+                        board, top, best_gap, best_mate, rating, board.legal_moves.count()
+                    )
+                    timing = timings.get(ply, {})
+                    results.append(
+                        {
+                            "ply": ply,
+                            "rank": rank,
+                            "match": move == top,
+                            "top3": bool(rank and rank <= 3),
+                            "top5": bool(rank and rank <= 5),
+                            "loss": int(min(2000, loss)),
+                            "best_gap": int(best_gap) if best_gap is not None else None,
+                            "clear_choice": bool(reason),
+                            "clear_reason": reason,
+                            "seconds": timing.get("seconds"),
+                            "san": timing.get("san"),
+                            "capture_value": captured_value(board, move),
+                        }
+                    )
                     reviewed += 1
                 board.push(move)
     except (chess.engine.EngineError, chess.engine.EngineTerminatedError, OSError) as exc:
@@ -203,15 +297,40 @@ def engine_review(raw, username, path=None, plies=ENGINE_PLIES, budget=ENGINE_BU
     if not results:
         return {"available": False, "reason": "No positions were reviewed."}
     losses = [r["loss"] for r in results]
+    clear_times = [
+        row["seconds"] for row in results if row["clear_choice"] and row.get("seconds") is not None
+    ]
+    other_times = [
+        row["seconds"] for row in results if not row["clear_choice"] and row.get("seconds") is not None
+    ]
+    streak = longest = 0
+    for row in results:
+        streak = streak + 1 if row["top3"] else 0
+        longest = max(longest, streak)
     return {
         "available": True,
         "engine": name,
         "depth": ENGINE_DEPTH,
         "reviewed": len(results),
-        "complete": reviewed >= sum(1 for _ in results) and time.monotonic() - started < budget,
+        "complete": reviewed >= expected_moves and time.monotonic() - started < budget,
         "match_rate": sum(r["match"] for r in results) / len(results),
+        "top3_rate": sum(r["top3"] for r in results) / len(results),
+        "top5_rate": sum(r["top5"] for r in results) / len(results),
         "mean_loss": sum(losses) / len(losses),
+        "average_centipawn_loss": sum(losses) / len(losses),
+        "estimated_accuracy": sum(100 * math.exp(-value / 200) for value in losses) / len(losses),
+        "median_loss": statistics.median(losses),
         "clean_share": sum(1 for value in losses if value <= 10) / len(losses),
+        "inaccuracies": sum(1 for value in losses if 50 <= value < 100),
+        "mistakes": sum(1 for value in losses if 100 <= value < 200),
+        "blunders": sum(1 for value in losses if value >= 200),
+        "longest_top3_streak": longest,
+        "clear_choice_count": len(clear_times),
+        "clear_choice_median_seconds": statistics.median(clear_times) if clear_times else None,
+        "clear_choice_gap": statistics.median(other_times) - statistics.median(clear_times)
+        if clear_times and other_times
+        else None,
+        "clear_gap_threshold": round(clear_gap_threshold(rating)),
         "moves": results,
     }
 
