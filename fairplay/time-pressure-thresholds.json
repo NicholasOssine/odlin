@@ -1,0 +1,75 @@
+{
+  "version": "ordinary-player-pressure-v1",
+  "created_at": 1789303258.7223394,
+  "method": "Piecewise median change in normalized move pace, using unmarked accounts; each account is capped to prevent high-volume players dominating.",
+  "pools": {
+    "rapid": [
+      {
+        "min_rating": 0,
+        "max_rating": 1199,
+        "threshold_seconds": 75,
+        "moves": 34844,
+        "accounts": 959,
+        "pace_change": 0.0865
+      },
+      {
+        "min_rating": 1200,
+        "max_rating": 1599,
+        "threshold_seconds": 60,
+        "moves": 9302,
+        "accounts": 277,
+        "pace_change": 0.099
+      },
+      {
+        "min_rating": 1600,
+        "max_rating": 1999,
+        "threshold_seconds": 60,
+        "moves": 12443,
+        "accounts": 297,
+        "pace_change": 0.1106
+      },
+      {
+        "min_rating": 2000,
+        "max_rating": 9999,
+        "threshold_seconds": 120,
+        "moves": 56051,
+        "accounts": 431,
+        "pace_change": 0.1567
+      }
+    ],
+    "blitz": [
+      {
+        "min_rating": 0,
+        "max_rating": 1199,
+        "threshold_seconds": 40,
+        "moves": 80206,
+        "accounts": 1203,
+        "pace_change": 0.1363
+      },
+      {
+        "min_rating": 1200,
+        "max_rating": 1599,
+        "threshold_seconds": 75,
+        "moves": 60032,
+        "accounts": 410,
+        "pace_change": 0.1378
+      },
+      {
+        "min_rating": 1600,
+        "max_rating": 1999,
+        "threshold_seconds": 60,
+        "moves": 38214,
+        "accounts": 339,
+        "pace_change": 0.1683
+      },
+      {
+        "min_rating": 2000,
+        "max_rating": 9999,
+        "threshold_seconds": 60,
+        "moves": 106411,
+        "accounts": 732,
+        "pace_change": 0.2196
+      }
+    ]
+  }
+}
