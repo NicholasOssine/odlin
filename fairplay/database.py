@@ -199,6 +199,45 @@ def session_user(data_dir: Path, token: str | None):
         ).fetchone()
 
 
+def linked_accounts(data_dir: Path, user_id: str):
+    with connection(data_dir) as db:
+        return [
+            dict(row)
+            for row in db.execute(
+                "SELECT provider,provider_user_id,username,avatar,linked_at FROM linked_accounts WHERE user_id=? ORDER BY linked_at DESC",
+                (user_id,),
+            )
+        ]
+
+
+def link_account(
+    data_dir: Path,
+    user_id: str,
+    provider: str,
+    provider_user_id: str,
+    username: str,
+    avatar: str | None = None,
+):
+    with connection(data_dir) as db:
+        owner = db.execute(
+            "SELECT user_id FROM linked_accounts WHERE provider=? AND provider_user_id=?",
+            (provider, provider_user_id),
+        ).fetchone()
+        if owner and owner["user_id"] != user_id:
+            raise ValueError("That chess account is already linked to another Fairplay account.")
+        db.execute(
+            """INSERT INTO linked_accounts(user_id,provider,provider_user_id,username,avatar,linked_at)
+               VALUES(?,?,?,?,?,?) ON CONFLICT(user_id,provider) DO UPDATE SET
+               provider_user_id=excluded.provider_user_id,username=excluded.username,avatar=excluded.avatar,linked_at=excluded.linked_at""",
+            (user_id, provider, str(provider_user_id), username, avatar, time.time()),
+        )
+
+
+def unlink_account(data_dir: Path, user_id: str, provider: str):
+    with connection(data_dir) as db:
+        db.execute("DELETE FROM linked_accounts WHERE user_id=? AND provider=?", (user_id, provider))
+
+
 def save_report(data_dir: Path, user_id: str, report_id: str, report: dict):
     with connection(data_dir) as db:
         db.execute(
@@ -243,3 +282,26 @@ def saved_report(data_dir: Path, user_id: str, report_id: str):
 def clear_reports(data_dir: Path, user_id: str):
     with connection(data_dir) as db:
         db.execute("DELETE FROM saved_reports WHERE user_id=?", (user_id,))
+
+
+def create_oauth_state(data_dir: Path, user_id: str, provider: str, redirect_uri: str):
+    state, verifier = secrets.token_urlsafe(32), secrets.token_urlsafe(48)
+    now = time.time()
+    with connection(data_dir) as db:
+        db.execute("DELETE FROM oauth_states WHERE expires_at < ?", (now,))
+        db.execute(
+            "INSERT INTO oauth_states(state_hash,user_id,provider,verifier,redirect_uri,created_at,expires_at) VALUES(?,?,?,?,?,?,?)",
+            (token_hash(state), user_id, provider, verifier, redirect_uri, now, now + 600),
+        )
+    return state, verifier
+
+
+def consume_oauth_state(data_dir: Path, state: str, provider: str):
+    with connection(data_dir) as db:
+        row = db.execute(
+            "SELECT * FROM oauth_states WHERE state_hash=? AND provider=? AND expires_at>?",
+            (token_hash(state), provider, time.time()),
+        ).fetchone()
+        if row:
+            db.execute("DELETE FROM oauth_states WHERE state_hash=?", (token_hash(state),))
+        return row
