@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import json
 import os
 import re
 import secrets
@@ -196,3 +197,49 @@ def session_user(data_dir: Path, token: str | None):
             "SELECT users.* FROM sessions JOIN users ON users.id=sessions.user_id WHERE sessions.token_hash=? AND sessions.expires_at>?",
             (token_hash(token), time.time()),
         ).fetchone()
+
+
+def save_report(data_dir: Path, user_id: str, report_id: str, report: dict):
+    with connection(data_dir) as db:
+        db.execute(
+            """INSERT INTO saved_reports(user_id,report_id,username,platform,report_json,saved_at) VALUES(?,?,?,?,?,?)
+               ON CONFLICT(user_id,report_id) DO UPDATE SET username=excluded.username,platform=excluded.platform,report_json=excluded.report_json,saved_at=excluded.saved_at""",
+            (
+                user_id,
+                report_id,
+                report["username"],
+                report["platform"],
+                json.dumps(report, separators=(",", ":")),
+                time.time(),
+            ),
+        )
+
+
+def reports(data_dir: Path, user_id: str, limit=8):
+    with connection(data_dir) as db:
+        return [
+            dict(row)
+            for row in db.execute(
+                "SELECT report_id AS id,username,platform,saved_at FROM saved_reports WHERE user_id=? ORDER BY saved_at DESC LIMIT ?",
+                (user_id, limit),
+            )
+        ]
+
+
+def saved_report(data_dir: Path, user_id: str, report_id: str):
+    with connection(data_dir) as db:
+        row = db.execute(
+            "SELECT report_json FROM saved_reports WHERE user_id=? AND report_id=?",
+            (user_id, report_id),
+        ).fetchone()
+    if not row or not row["report_json"]:
+        return None
+    try:
+        return json.loads(row["report_json"])
+    except ValueError:
+        return None
+
+
+def clear_reports(data_dir: Path, user_id: str):
+    with connection(data_dir) as db:
+        db.execute("DELETE FROM saved_reports WHERE user_id=?", (user_id,))
