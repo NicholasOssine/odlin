@@ -10,6 +10,7 @@ import shutil
 import statistics
 import time
 from contextlib import nullcontext
+from pathlib import Path
 from urllib.parse import urlparse
 
 import chess
@@ -19,8 +20,9 @@ import httpx
 
 from .chesscom import ChessCom, SourceError
 from .features import game_eligibility, game_features, move_rows, parse_game
+from .gamemodel import model_summary, review_engine
 from .lichess import Lichess
-from .storage import DATA, read_json, write_json
+from .storage import ARTIFACTS, DATA, read_json, write_json
 
 ARCHIVE_SEARCH_MONTHS = 36
 ENGINE_PLIES = 500
@@ -203,6 +205,68 @@ def clear_choice_reason(board, best_move, best_gap, best_mate, rating, legal_mov
     return None
 
 
+def pressure_profile(game):
+    rating = game.get("rating") or 1600
+    learned = (
+        read_json(ARTIFACTS / "time-pressure-thresholds.json")
+        or read_json(Path(__file__).with_name("time-pressure-thresholds.json"))
+        or {}
+    )
+    bands = (learned.get("pools") or {}).get(game.get("time_class"), [])
+    band = next(
+        (row for row in bands if row.get("min_rating", 0) <= rating <= row.get("max_rating", 9999)), None
+    )
+    if not band:
+        return {
+            "available": False,
+            "moves": 0,
+            "median_seconds": None,
+            "normal_median_seconds": None,
+            "pace_ratio": None,
+        }
+    threshold = float(band["threshold_seconds"])
+    base = next((move.get("base") for move in game.get("moves", []) if move.get("base")), threshold * 2)
+    threshold = min(threshold, base * 0.6)
+    moves = [
+        move
+        for move in game.get("moves", [])
+        if move.get("ply", 0) > 16 and not move.get("forced") and move.get("clock_before") is not None
+    ]
+    pressured = [move["seconds"] for move in moves if move["clock_before"] <= threshold]
+    normal = [move["seconds"] for move in moves if move["clock_before"] > threshold]
+    normal_median = statistics.median(normal) if normal else None
+    pressure_median = statistics.median(pressured) if pressured else None
+    ratio = pressure_median / max(0.5, normal_median) if len(pressured) >= 2 and len(normal) >= 3 else None
+    return {
+        "available": ratio is not None,
+        "threshold_seconds": round(threshold),
+        "moves": len(pressured),
+        "median_seconds": pressure_median,
+        "normal_median_seconds": normal_median,
+        "pace_ratio": ratio,
+        "rating_band": [band["min_rating"], band["max_rating"]],
+        "reference_moves": band.get("moves"),
+    }
+
+
+def timing_summary(game):
+    times = [
+        move["seconds"]
+        for move in game.get("moves", [])
+        if move.get("eligible") and move.get("seconds") is not None
+    ]
+    if not times:
+        return {"median_seconds": None, "usual_low_seconds": None, "usual_high_seconds": None}
+    ordered = sorted(times)
+    return {
+        "median_seconds": statistics.median(ordered),
+        "usual_low_seconds": ordered[max(0, round((len(ordered) - 1) * 0.25))],
+        "usual_high_seconds": ordered[min(len(ordered) - 1, round((len(ordered) - 1) * 0.75))],
+        "middle_spread_seconds": ordered[min(len(ordered) - 1, round((len(ordered) - 1) * 0.75))]
+        - ordered[max(0, round((len(ordered) - 1) * 0.25))],
+    }
+
+
 def board_positions(raw):
     game = chess.pgn.read_game(io.StringIO(raw.get("pgn", "")))
     if not game:
@@ -335,7 +399,7 @@ def engine_review(raw, username, game=None, path=None, plies=ENGINE_PLIES, budge
     }
 
 
-def analyze_side(raw, username, scorer=None, engine=False):
+def analyze_side(raw, username, scorer=None, handle=None, review=False):
     game = parse_game(raw, username)
     if not game:
         return None
@@ -350,9 +414,11 @@ def analyze_side(raw, username, scorer=None, engine=False):
         "median_seconds": game["median_seconds"],
         "moves": move_rows(game),
         "features": game_features(game),
+        "timing_summary": timing_summary(game),
+        "time_pressure": pressure_profile(game),
         "timed_moves": sum(m["eligible"] for m in game["moves"]),
         "eligible": game_eligibility(game),
-        "scoring": scorer.score_game(game)
+        "scoring": scorer.score(game, handle)
         if scorer
         else {
             "score": None,
@@ -362,22 +428,26 @@ def analyze_side(raw, username, scorer=None, engine=False):
             "contributions": [],
         },
     }
-    side["engine"] = engine_review(raw, username) if engine else None
+    side["engine"] = engine_review(raw, username, game=game, handle=handle) if review else None
     return side
 
 
-def build_game_report(raw, platform, scorers=None, engine=False):
+def build_game_report(raw, platform, scorer=None, engine=False, viewer=None):
     names = {colour: str(raw.get(colour, {}).get("username", "")) for colour in ("white", "black")}
     if not names["white"] or not names["black"]:
         raise SourceError("This game is missing player names.", "unsupported_game")
     pool = raw.get("time_class")
-    scorer = (scorers or {}).get(pool) if isinstance(scorers, dict) else scorers
     sides = {}
-    for colour, name in names.items():
-        side = analyze_side(raw, name.lower(), scorer=scorer, engine=engine)
-        if side:
-            side["colour"] = colour
-            sides[colour] = side
+    handle = review_engine() if (scorer or engine) else None
+    try:
+        for colour, name in names.items():
+            side = analyze_side(raw, name.lower(), scorer=scorer, handle=handle, review=engine)
+            if side:
+                side["colour"] = colour
+                sides[colour] = side
+    finally:
+        if handle is not None:
+            handle.quit()
     if not sides:
         raise SourceError("This game could not be replayed with clock data.", "unsupported_game")
     ranked = sorted(
@@ -385,6 +455,10 @@ def build_game_report(raw, platform, scorers=None, engine=False):
         key=lambda s: (s["scoring"]["score"] is not None, s["scoring"]["score"] or 0, s["timed_moves"]),
         reverse=True,
     )
+    viewer_colour = next(
+        (colour for colour, name in names.items() if viewer and name.lower() == viewer.lower()), None
+    )
+    selected = ("black" if viewer_colour == "white" else "white") if viewer_colour else ranked[0]["colour"]
     return {
         "platform": platform,
         "url": raw.get("url", ""),
@@ -396,14 +470,16 @@ def build_game_report(raw, platform, scorers=None, engine=False):
             colour: {"username": names[colour], "rating": (sides.get(colour) or {}).get("rating")}
             for colour in names
         },
+        "positions": board_positions(raw),
         "sides": sides,
-        "selected": ranked[0]["colour"],
+        "selected": selected,
         "engine_available": bool(engine_path()),
+        "model": model_summary(scorer),
         "generated_at": time.time(),
         "limitations": [
             "One game is a small sample: a single unusual game is common in ordinary play.",
             "Move times are reconstructed from published clocks, not measured directly.",
-            "Obvious moves are marked from legal-move counts, captures and checks; that is a heuristic, not a difficulty model.",
+            "Without engine review, only positions with one legal move are marked forced. Engine-reviewed clear choices use rating-adjusted evaluation gaps, short mates and clearly winning captures.",
             "Games inherit their account's public status during training, so the model learns what games from flagged accounts look like, not which game was assisted.",
         ],
     }
