@@ -1,9 +1,18 @@
 from __future__ import annotations
 
+import base64
+import hashlib
+import hmac
 import os
+import re
+import secrets
 import sqlite3
+import time
+import uuid
 from contextlib import contextmanager
 from pathlib import Path
+
+EMAIL = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
 
 
 def database_path(data_dir: Path) -> Path:
@@ -78,3 +87,79 @@ def initialize(data_dir: Path):
         columns = {row["name"] for row in db.execute("PRAGMA table_info(saved_reports)")}
         if "report_json" not in columns:
             db.execute("ALTER TABLE saved_reports ADD COLUMN report_json TEXT")
+
+
+def normalize_email(value: str) -> str:
+    email = value.strip().lower()
+    if len(email) > 254 or not EMAIL.fullmatch(email):
+        raise ValueError("Enter a valid email address.")
+    return email
+
+
+def password_hash(password: str) -> str:
+    if len(password) < 12 or len(password) > 256:
+        raise ValueError("Use at least 12 characters for your password.")
+    salt = secrets.token_bytes(16)
+    value = hashlib.scrypt(password.encode(), salt=salt, n=2**15, r=8, p=1, dklen=32, maxmem=64 * 1024 * 1024)
+    return (
+        "scrypt$32768$8$1$"
+        + base64.urlsafe_b64encode(salt).decode()
+        + "$"
+        + base64.urlsafe_b64encode(value).decode()
+    )
+
+
+def verify_password(password: str, encoded: str) -> bool:
+    try:
+        kind, n, r, p, salt, expected = encoded.split("$")
+        if kind != "scrypt":
+            return False
+        value = hashlib.scrypt(
+            password.encode(),
+            salt=base64.urlsafe_b64decode(salt),
+            n=int(n),
+            r=int(r),
+            p=int(p),
+            dklen=32,
+            maxmem=64 * 1024 * 1024,
+        )
+        return hmac.compare_digest(value, base64.urlsafe_b64decode(expected))
+    except (ValueError, TypeError):
+        return False
+
+
+def public_user(row, accounts=None):
+    return {
+        "id": row["id"],
+        "email": row["email"],
+        "display_name": row["display_name"],
+        "created_at": row["created_at"],
+        "accounts": list(accounts or []),
+    }
+
+
+def create_user(data_dir: Path, email: str, password: str, display_name: str):
+    email = normalize_email(email)
+    display_name = display_name.strip()
+    if not 2 <= len(display_name) <= 50:
+        raise ValueError("Enter a name between 2 and 50 characters.")
+    identity = uuid.uuid4().hex
+    try:
+        with connection(data_dir) as db:
+            db.execute(
+                "INSERT INTO users(id,email,display_name,password_hash,created_at) VALUES(?,?,?,?,?)",
+                (identity, email, display_name, password_hash(password), time.time()),
+            )
+            return db.execute("SELECT * FROM users WHERE id=?", (identity,)).fetchone()
+    except sqlite3.IntegrityError as exc:
+        raise ValueError("An account with that email already exists.") from exc
+
+
+def authenticate(data_dir: Path, email: str, password: str):
+    try:
+        email = normalize_email(email)
+    except ValueError:
+        return None
+    with connection(data_dir) as db:
+        row = db.execute("SELECT * FROM users WHERE email=?", (email,)).fetchone()
+    return row if row and verify_password(password, row["password_hash"]) else None
