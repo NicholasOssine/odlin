@@ -15,7 +15,7 @@ PHRASES = {
     "result_residual": "Results beat expectation",
     "win_rate": "High win rate",
     "longest_win_streak": "Long win streak",
-    "games_per_day": "Heavy daily volume",
+    "games_per_day": "Playing frequency",
     "active_day_fraction": "Plays most days",
     "opponent_repeat_share": "Repeated opponents",
     "median_seconds": "Typical move time",
@@ -39,6 +39,39 @@ PHRASES = {
     "residual_game_spread": "Pace shifts between games",
     "residual_top3_games": "A few games stand far out",
 }
+NEUTRAL = {
+    "account_age_log": "Account age",
+    "rating": "Rating level",
+    "rating_gain": "Rating change",
+    "rating_slope": "Rating trend",
+    "rating_volatility": "Rating swings",
+    "result_residual": "Results against expectation",
+    "win_rate": "Win rate",
+    "longest_win_streak": "Longest win streak",
+    "games_per_day": "Games per day",
+    "active_day_fraction": "Days active",
+    "opponent_repeat_share": "Repeat opponents",
+    "median_seconds": "Typical move time",
+    "time_iqr_ratio": "Move-time spread",
+    "log_time_mad": "Move-time variation",
+    "time_entropy": "Timing variety",
+    "band_5_8_share": "Moves in the 5–8 second window",
+    "near_zero_share": "Instant moves",
+    "scramble_share": "Low-clock scrambles",
+    "forced_median": "Time on forced moves",
+    "recapture_median": "Time on recaptures",
+    "time_branch_correlation": "Time against position complexity",
+    "time_autocorrelation": "Move-time rhythm",
+    "game_median_spread": "Pace across games",
+    "residual_mean": "Pace against the timing model",
+    "residual_abs_mean": "Distance from expected pace",
+    "residual_std": "Pace consistency",
+    "residual_q10": "Fastest moments",
+    "residual_q90": "Slowest moments",
+    "residual_tail_share": "Timing outliers",
+    "residual_game_spread": "Pace shift between games",
+    "residual_top3_games": "Most unusual games",
+}
 SIGNALS = [
     ("evenness", "Metronomic timing"),
     ("clustered", "Move times in one window"),
@@ -48,21 +81,35 @@ SIGNALS = [
 ]
 
 
-def flag_reasons(scoring, limit=3):
-    positive = sorted(
-        (c for c in scoring.get("contributions", []) if c["contribution"] > 0),
-        key=lambda c: c["contribution"],
-        reverse=True,
-    )[:limit]
-    peak = positive[0]["contribution"] if positive else 1
+def flag_reasons(scoring, limit=4):
+    values = [c for c in scoring.get("contributions", []) if c.get("feature") != "games_per_day"]
+    raised = sorted(
+        (c for c in values if c["contribution"] > 0), key=lambda c: c["contribution"], reverse=True
+    )
+    lowered = sorted((c for c in values if c["contribution"] < 0), key=lambda c: c["contribution"])
+    score = scoring.get("score")
+    if score is None:
+        chosen = raised[:limit]
+    elif score < 75:
+        chosen = lowered[:limit]
+    elif score < 95:
+        chosen = raised[:2] + lowered[:2]
+    else:
+        chosen = raised[:limit]
+
+    def phrase(c):
+        fallback = PHRASES.get(c["feature"], c["feature"].replace("_", " "))
+        return fallback if c["contribution"] > 0 else NEUTRAL.get(c["feature"], fallback)
+
     return [
         {
             "feature": c["feature"],
-            "label": PHRASES.get(c["feature"], c["feature"].replace("_", " ")),
-            "weight": round(c["contribution"] / peak, 3),
+            "label": phrase(c),
+            "value": c.get("value"),
+            "direction": "raises" if c["contribution"] > 0 else "lowers",
             "group": GROUPS[c["feature"]],
         }
-        for c in positive
+        for c in chosen
     ]
 
 
@@ -141,6 +188,7 @@ def pool_summary(report, selected):
         "pool": report["pool"],
         "selected": selected,
         "score": s["score"],
+        "score_interval_95": s.get("score_interval_95"),
         "state": s["state"],
         "games": c["games"],
         "eligible_clock_moves": c["eligible_clock_moves"],
@@ -208,8 +256,10 @@ def build_report(snap, scorer=None):
     residuals = scoring.pop("game_residuals", None)
     return {
         "username": snap["username"],
+        "avatar": snap.get("avatar"),
         "reasons": flag_reasons(scoring),
         "standout_game": standout_game(snap, residuals),
+        "trajectory_candidates": snap.get("trajectory_candidates", {}),
         "platform": snap["platform"],
         "pool": snap["pool"],
         "title": snap.get("title"),
