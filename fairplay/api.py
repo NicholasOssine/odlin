@@ -1,20 +1,23 @@
 from __future__ import annotations
 
+import base64
 import hashlib
 import logging
 import os
 import re
+import sqlite3
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from typing import Literal
-from urllib.parse import urlparse
+from urllib.parse import urlencode, urlparse
 
+import httpx
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
 from . import database
@@ -168,6 +171,126 @@ def logout(request: Request):
 def me(request: Request):
     user = current_user(request)
     return {"user": user_payload(user) if user else None}
+
+
+def provider_config(provider: str):
+    if provider == "lichess":
+        return {
+            "client_id": os.environ.get("FAIRPLAY_LICHESS_CLIENT_ID"),
+            "authorize": "https://lichess.org/oauth",
+            "token": "https://lichess.org/api/token",
+            "scope": "",
+        }
+    if provider == "chess.com":
+        return {
+            "client_id": os.environ.get("FAIRPLAY_CHESSCOM_CLIENT_ID"),
+            "authorize": "https://oauth.chess.com/authorize",
+            "token": "https://oauth.chess.com/token",
+            "scope": "openid profile",
+        }
+    raise HTTPException(404, "Unknown chess platform.")
+
+
+@app.get("/api/accounts/providers")
+def account_providers():
+    return {
+        provider: {
+            "available": bool(provider_config(provider)["client_id"]),
+            "requires_approval": provider == "chess.com",
+        }
+        for provider in PLATFORMS
+    }
+
+
+@app.get("/api/accounts/{provider}/start")
+def oauth_start(provider: str, request: Request):
+    user = require_user(request)
+    config = provider_config(provider)
+    if not config["client_id"]:
+        note = (
+            "Chess.com must approve this site and issue an OAuth client ID first."
+            if provider == "chess.com"
+            else "Set FAIRPLAY_LICHESS_CLIENT_ID before publishing."
+        )
+        raise HTTPException(503, note)
+    base = os.environ.get("FAIRPLAY_PUBLIC_URL", "http://127.0.0.1:3000").rstrip("/")
+    redirect_uri = f"{base}/api/accounts/{provider}/callback"
+    state, verifier = database.create_oauth_state(DATA, user["id"], provider, redirect_uri)
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+    query = urlencode(
+        {
+            "response_type": "code",
+            "client_id": config["client_id"],
+            "redirect_uri": redirect_uri,
+            "scope": config["scope"],
+            "state": state,
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+        }
+    )
+    return RedirectResponse(f"{config['authorize']}?{query}", status_code=302)
+
+
+@app.get("/api/accounts/{provider}/callback")
+def oauth_callback(provider: str, request: Request, state: str = "", code: str = "", error: str = ""):
+    base = os.environ.get("FAIRPLAY_PUBLIC_URL", "http://127.0.0.1:3000").rstrip("/")
+    if error or not state or not code:
+        return RedirectResponse(f"{base}/account?error=permission_declined", status_code=302)
+    pending = database.consume_oauth_state(DATA, state, provider)
+    if not pending:
+        return RedirectResponse(f"{base}/account?error=expired_link", status_code=302)
+    config = provider_config(provider)
+    try:
+        token_response = httpx.post(
+            config["token"],
+            data={
+                "grant_type": "authorization_code",
+                "client_id": config["client_id"],
+                "redirect_uri": pending["redirect_uri"],
+                "code": code,
+                "code_verifier": pending["verifier"],
+            },
+            timeout=15,
+            follow_redirects=False,
+        )
+        token_response.raise_for_status()
+        token = token_response.json().get("access_token")
+        if not token:
+            raise ValueError("Provider did not return an access token.")
+        headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
+        if provider == "lichess":
+            profile_response = httpx.get(
+                "https://lichess.org/api/account", headers=headers, timeout=15, follow_redirects=False
+            )
+        else:
+            endpoint = os.environ.get("FAIRPLAY_CHESSCOM_USERINFO_URL", "https://oauth.chess.com/userinfo")
+            profile_response = httpx.get(endpoint, headers=headers, timeout=15, follow_redirects=False)
+        profile_response.raise_for_status()
+        profile = profile_response.json()
+        username = profile.get("username") or profile.get("preferred_username") or profile.get("name")
+        provider_id = profile.get("id") or profile.get("sub") or username
+        if not username or not provider_id:
+            raise ValueError("Provider profile did not identify an account.")
+        database.link_account(
+            DATA,
+            pending["user_id"],
+            provider,
+            str(provider_id),
+            str(username),
+            profile.get("avatar") or profile.get("picture"),
+        )
+    except (httpx.HTTPError, ValueError, sqlite3.IntegrityError):
+        logger.exception("OAuth callback failed for %s", provider)
+        return RedirectResponse(f"{base}/account?error=link_failed", status_code=302)
+    return RedirectResponse(f"{base}/account?linked={provider}", status_code=302)
+
+
+@app.delete("/api/accounts/{provider}")
+def remove_linked_account(provider: str, request: Request):
+    user = require_user(request)
+    provider_config(provider)
+    database.unlink_account(DATA, user["id"], provider)
+    return {"ok": True}
 
 
 def model_status(pool, platform="chess.com"):
