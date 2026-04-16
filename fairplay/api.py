@@ -293,6 +293,43 @@ def remove_linked_account(provider: str, request: Request):
     return {"ok": True}
 
 
+@app.get("/api/me/reports")
+def saved_reports(request: Request):
+    user = require_user(request)
+    return {"reports": database.reports(DATA, user["id"])}
+
+
+@app.get("/api/me/reports/{report_id}")
+def get_saved_report(report_id: str, request: Request):
+    user = require_user(request)
+    if not re.fullmatch(r"[a-f0-9]{32}", report_id):
+        raise HTTPException(404, "Unknown report")
+    report = database.saved_report(DATA, user["id"], report_id)
+    if not report:
+        raise HTTPException(404, "Unknown saved report")
+    return {"report": report}
+
+
+@app.post("/api/me/reports/{report_id}")
+def save_report(report_id: str, request: Request):
+    user = require_user(request)
+    if not re.fullmatch(r"[a-f0-9]{32}", report_id):
+        raise HTTPException(404, "Unknown report")
+    result = read_json(DATA / "jobs" / f"{report_id}.json") or {}
+    report = result.get("report") if result.get("status") == "ready" else None
+    if not report or not report.get("username") or report.get("platform") not in PLATFORMS:
+        raise HTTPException(404, "Unknown report")
+    database.save_report(DATA, user["id"], report_id, report)
+    return {"ok": True}
+
+
+@app.delete("/api/me/reports")
+def delete_saved_reports(request: Request):
+    user = require_user(request)
+    database.clear_reports(DATA, user["id"])
+    return {"ok": True}
+
+
 def model_status(pool, platform="chess.com"):
     active = read_json(ARTIFACTS / f"active-{platform}-{pool}.json")
     return active["version"] if active else None
@@ -490,6 +527,7 @@ def analyze_game(payload: GameRequest):
 @app.get("/api/games/{job_id}")
 @app.get("/api/analyses/{job_id}")
 def job(job_id: str):
+    import re
 
     if not re.fullmatch(r"[a-f0-9]{32}", job_id):
         raise HTTPException(404, "Unknown report")
