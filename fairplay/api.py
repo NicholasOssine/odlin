@@ -98,6 +98,78 @@ class GameRequest(BaseModel):
     engine: bool = False
 
 
+class Credentials(BaseModel):
+    email: str = Field(min_length=3, max_length=254)
+    password: str = Field(min_length=1, max_length=256)
+    display_name: str | None = Field(default=None, min_length=2, max_length=50)
+
+
+SESSION_COOKIE = "fairplay_session"
+
+
+def current_user(request: Request):
+    return database.session_user(DATA, request.cookies.get(SESSION_COOKIE))
+
+
+def require_user(request: Request):
+    user = current_user(request)
+    if not user:
+        raise HTTPException(401, "Log in to continue.")
+    return user
+
+
+def user_payload(user):
+    return database.public_user(user, database.linked_accounts(DATA, user["id"]))
+
+
+def set_session(response: JSONResponse, user_id: str):
+    token = database.create_session(DATA, user_id)
+    secure = os.environ.get("FAIRPLAY_PUBLIC_URL", "").lower().startswith("https://")
+    response.set_cookie(
+        SESSION_COOKIE,
+        token,
+        max_age=database.SESSION_DAYS * 86400,
+        httponly=True,
+        secure=secure,
+        samesite="lax",
+        path="/",
+    )
+    return response
+
+
+@app.post("/api/auth/signup")
+def signup(payload: Credentials):
+    if payload.display_name is None:
+        raise HTTPException(422, "A display name is required.")
+    try:
+        user = database.create_user(DATA, payload.email, payload.password, payload.display_name)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return set_session(JSONResponse({"user": user_payload(user)}), user["id"])
+
+
+@app.post("/api/auth/login")
+def login(payload: Credentials):
+    user = database.authenticate(DATA, payload.email, payload.password)
+    if not user:
+        raise HTTPException(401, "Email or password is incorrect.")
+    return set_session(JSONResponse({"user": user_payload(user)}), user["id"])
+
+
+@app.post("/api/auth/logout")
+def logout(request: Request):
+    database.delete_session(DATA, request.cookies.get(SESSION_COOKIE))
+    response = JSONResponse({"ok": True})
+    response.delete_cookie(SESSION_COOKIE, path="/", samesite="lax")
+    return response
+
+
+@app.get("/api/auth/me")
+def me(request: Request):
+    user = current_user(request)
+    return {"user": user_payload(user) if user else None}
+
+
 def model_status(pool, platform="chess.com"):
     active = read_json(ARTIFACTS / f"active-{platform}-{pool}.json")
     return active["version"] if active else None
