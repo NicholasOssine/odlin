@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import os
+import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -15,6 +17,7 @@ from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
+from . import database
 from .chesscom import ChessCom, SourceError, normalize_username
 from .features import snapshot
 from .gamelab import build_game_report, engine_path, load_game, platform_of
@@ -32,6 +35,7 @@ SOURCES = {"chess.com": ChessCom, "lichess": Lichess}
 
 @asynccontextmanager
 async def lifespan(app):
+    database.initialize(DATA)
     app.state.executor = ThreadPoolExecutor(max_workers=2)
     app.state.pending = set()
     app.state.lock = threading.Lock()
@@ -39,31 +43,40 @@ async def lifespan(app):
     app.state.executor.shutdown(wait=True, cancel_futures=True)
 
 
-app = FastAPI(title="Fairplay Lab", version="0.1.0", lifespan=lifespan)
-app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"])
+app = FastAPI(title="FoulPlay.ai", version="0.2.0", lifespan=lifespan)
+public_host = urlparse(os.environ.get("FAIRPLAY_PUBLIC_URL", "http://127.0.0.1:3000")).hostname
+allowed_hosts = ["127.0.0.1", "localhost", "testserver", *(public_host and [public_host] or [])]
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(dict.fromkeys(allowed_hosts)))
 app.add_middleware(
     CORSMiddleware,
-    allow_origin_regex=r"^(http://(localhost|127\.0\.0\.1):3000|chrome-extension://[a-p]{32})$",
-    allow_methods=["GET", "POST"],
+    allow_origin_regex=r"^(https?://(localhost|127\.0\.0\.1)(:\d+)?|chrome-extension://[a-p]{32})$",
+    allow_origins=[
+        origin.strip()
+        for origin in os.environ.get("FAIRPLAY_ALLOWED_ORIGINS", "").split(",")
+        if origin.strip()
+    ],
+    allow_credentials=True,
+    allow_methods=["GET", "POST", "DELETE"],
     allow_headers=["Content-Type"],
 )
 
 
 @app.middleware("http")
-async def local_requests(request: Request, call_next):
+async def secure_requests(request: Request, call_next):
     origin = request.headers.get("origin")
-    if request.method == "POST" and origin:
+    if request.method in {"POST", "PUT", "PATCH", "DELETE"} and origin:
         parsed = urlparse(origin)
-        if not (
-            parsed.scheme == "chrome-extension"
-            or (
-                parsed.scheme == "http"
-                and parsed.hostname in {"localhost", "127.0.0.1"}
-                and parsed.port == 3000
-            )
-        ):
+        same_origin = parsed.netloc.lower() == request.headers.get("host", "").lower()
+        configured = origin.rstrip("/") in {
+            x.strip().rstrip("/")
+            for x in os.environ.get("FAIRPLAY_ALLOWED_ORIGINS", "").split(",")
+            if x.strip()
+        }
+        local = parsed.hostname in {"localhost", "127.0.0.1"}
+        extension = parsed.scheme == "chrome-extension"
+        if not (same_origin or configured or local or extension):
             return JSONResponse(
-                {"detail": "Only the local workspace and extension can create jobs."}, status_code=403
+                {"detail": "This request did not come from the FoulPlay.ai website."}, status_code=403
             )
     if int(request.headers.get("content-length", "0")) > 4096:
         return JSONResponse({"detail": "Request exceeds the local API budget."}, status_code=413)
@@ -282,7 +295,6 @@ def analyze_game(payload: GameRequest):
 @app.get("/api/games/{job_id}")
 @app.get("/api/analyses/{job_id}")
 def job(job_id: str):
-    import re
 
     if not re.fullmatch(r"[a-f0-9]{32}", job_id):
         raise HTTPException(404, "Unknown report")
