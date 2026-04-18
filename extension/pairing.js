@@ -61,4 +61,50 @@
       return readChessCom(doc, url.pathname);
     return null;
   }
+
+  function decide(view, memory) {
+    const known = view?.self || memory.self || null;
+    if (!view?.board) return { pairing: null, self: known, armed: null };
+    const { top, bottom } = view;
+    if (!top || !bottom)
+      return { pairing: null, self: known, armed: memory.armed };
+    if (top.empty || bottom.empty) {
+      if (!view.lobby)
+        return { pairing: null, self: known, armed: memory.armed };
+      const seated = top.empty ? bottom : top;
+      return {
+        pairing: null,
+        self: seated.name || known,
+        armed: { seat: seated.name },
+      };
+    }
+    let mine = same(top.name, known)
+      ? top
+      : same(bottom.name, known)
+        ? bottom
+        : null;
+    if (
+      !mine &&
+      memory.armed &&
+      (memory.armed.seat === null || same(memory.armed.seat, bottom.name))
+    )
+      mine = bottom;
+    if (!mine && view.player) mine = bottom;
+    const rival = mine === top ? bottom : mine === bottom ? top : null;
+    return {
+      pairing:
+        rival?.name && !rival.bot
+          ? { platform: view.platform, username: rival.name }
+          : null,
+      self: mine?.name || known,
+      armed: null,
+    };
+  }
+
+  const pairingKey = (pairing) =>
+    `${pairing.platform}:${pairing.username.toLowerCase()}`;
+
+  const api = { read, decide, pairingKey };
+  if (typeof module === 'object' && module.exports) module.exports = api;
+  else root.FairplayPairing = api;
 })(globalThis);
