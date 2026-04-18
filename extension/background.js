@@ -8,10 +8,16 @@ const BADGE = {
   none: '#6b716c',
 };
 const PLATFORMS = ['chess.com', 'lichess'];
+const NAME = /^[A-Za-z0-9_-]{2,50}$/;
+const POLL = 1500;
+const DEADLINE = 180000;
+const FRESH = 3600000;
 
 const shown = new Map();
+const following = new Set();
 
 const slot = (tab) => `tab:${tab}`;
+const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function fetchJSON(path, options) {
   let response;
@@ -80,3 +86,128 @@ async function restore(tab) {
   }
   return shown.get(tab) || null;
 }
+
+async function follow(tab, key, job) {
+  const id = `${tab}|${key}`;
+  if (following.has(id)) return;
+  following.add(id);
+  try {
+    const deadline = Date.now() + DEADLINE;
+    while (job.status === 'pending' && Date.now() < deadline) {
+      await pause(POLL);
+      if (shown.get(tab)?.key !== key) return;
+      job = await fetchJSON('/analyses/' + job.job_id);
+    }
+    settle(
+      tab,
+      key,
+      job.status === 'pending'
+        ? { job_id: job.job_id }
+        : FairplayVerdict.summarize(job),
+    );
+  } catch (error) {
+    settle(tab, key, { status: 'error', message: error.message });
+  } finally {
+    following.delete(id);
+  }
+}
+
+async function submit(tab, entry) {
+  try {
+    const job = await fetchJSON('/analyses', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        username: entry.username,
+        platform: entry.platform,
+      }),
+    });
+    if (settle(tab, entry.key, { job_id: job.job_id }))
+      await follow(tab, entry.key, job);
+  } catch (error) {
+    settle(tab, entry.key, { status: 'error', message: error.message });
+  }
+}
+
+async function resume(tab) {
+  const entry = await restore(tab);
+  if (!entry) return;
+  paint(tab, entry);
+  if (
+    entry.status === 'error' ||
+    (entry.status === 'pending' && !entry.job_id)
+  ) {
+    const retry = {
+      key: entry.key,
+      platform: entry.platform,
+      username: entry.username,
+      status: 'pending',
+      at: Date.now(),
+    };
+    show(tab, retry);
+    return submit(tab, retry);
+  }
+  if (entry.status === 'pending')
+    return follow(tab, entry.key, { job_id: entry.job_id, status: 'pending' });
+}
+
+async function assess(tab, pairing) {
+  const { auto = true } = await chrome.storage.local.get('auto');
+  if (!auto) return;
+  const key = FairplayPairing.pairingKey(pairing);
+  const current = await restore(tab);
+  if (
+    current?.key === key &&
+    !(current.status === 'ready' && Date.now() - current.at > FRESH)
+  )
+    return resume(tab);
+  const entry = {
+    key,
+    platform: pairing.platform,
+    username: pairing.username,
+    status: 'pending',
+    at: Date.now(),
+  };
+  show(tab, entry);
+  await submit(tab, entry);
+}
+
+chrome.runtime.onMessage.addListener((message, sender) => {
+  const tab = sender.tab?.id;
+  if (
+    message?.type === 'pairing' &&
+    tab !== undefined &&
+    PLATFORMS.includes(message.platform) &&
+    NAME.test(message.username || '')
+  ) {
+    void assess(tab, {
+      platform: message.platform,
+      username: message.username,
+    });
+  } else if (
+    message?.type === 'resume' &&
+    !sender.tab &&
+    Number.isInteger(message.tab)
+  ) {
+    void resume(message.tab);
+  }
+});
+
+chrome.runtime.onInstalled.addListener(async ({ reason }) => {
+  if (reason !== 'install' && reason !== 'update') return;
+  const tabs = await chrome.tabs.query({
+    url: chrome.runtime.getManifest().content_scripts[0].matches,
+  });
+  for (const tab of tabs)
+    chrome.scripting
+      .executeScript({
+        target: { tabId: tab.id },
+        files: ['pairing.js', 'content.js'],
+      })
+      .catch(() => {});
+});
+
+chrome.tabs.onRemoved.addListener((tab) => {
+  shown.delete(tab);
+  chrome.storage.session.remove(slot(tab)).catch(() => {});
+});
