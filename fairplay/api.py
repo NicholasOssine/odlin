@@ -23,7 +23,8 @@ from pydantic import BaseModel, Field
 from . import database
 from .chesscom import ChessCom, SourceError, normalize_username
 from .features import snapshot
-from .gamelab import build_game_report, engine_path, load_game, platform_of
+from .gamelab import build_game_report, engine_path, load_game, normalize_game_reference, platform_of
+from .gamemodel import active_game_scorer
 from .lichess import Lichess
 from .lichess import normalize_username as normalize_lichess
 from .ml import active_scorer
@@ -34,6 +35,8 @@ logger = logging.getLogger(__name__)
 POOLS = ["rapid", "blitz"]
 PLATFORMS = ["chess.com", "lichess"]
 SOURCES = {"chess.com": ChessCom, "lichess": Lichess}
+ARCHIVE_SEARCH_MONTHS = 36
+LIVE_LOCK_TIMEOUT = 150
 
 
 @asynccontextmanager
@@ -335,6 +338,11 @@ def model_status(pool, platform="chess.com"):
     return active["version"] if active else None
 
 
+def game_model_status(pool, platform="chess.com"):
+    active = read_json(ARTIFACTS / f"active-game-{platform}-{pool}.json")
+    return active["version"] if active else None
+
+
 @app.get("/api/health")
 def health():
     models = {platform: {pool: model_status(pool, platform) for pool in POOLS} for platform in PLATFORMS}
@@ -348,7 +356,25 @@ def account_report(history, pool=None, platform="chess.com"):
     ]
     report = max(built, key=pool_rank)
     report["pools"] = [pool_summary(r, r is report) for r in built]
+    report["trajectory_by_pool"] = {r["pool"]: r.get("trajectory_candidates", {}) for r in built}
+    gains = {
+        r["pool"]: next(
+            (item.get("value") for item in r.get("evidence", []) if item.get("key") == "rating_gain"), None
+        )
+        for r in built
+    }
+    report["cross_pool_rating_gain_gap"] = (
+        gains.get("rapid") - gains.get("blitz")
+        if None not in (gains.get("rapid"), gains.get("blitz"))
+        else None
+    )
     return report
+
+
+def live_source(platform):
+    source = SOURCES[platform]()
+    source.lock_timeout = LIVE_LOCK_TIMEOUT
+    return source
 
 
 def run_job(job_id, username, pool, platform):
@@ -446,7 +472,11 @@ def run_game_job(job_id, url, username, engine):
         platform, raw, _ = load_game(url, username or None)
         pool = raw.get("time_class")
         report = build_game_report(
-            raw, platform, scorers=active_scorer(pool, platform) if pool in POOLS else None, engine=engine
+            raw,
+            platform,
+            scorer=active_game_scorer(pool, platform) if pool in POOLS else None,
+            engine=engine,
+            viewer=username,
         )
         report["report_id"] = job_id
         write_json(path, {"job_id": job_id, "status": "ready", "report": report, "created_at": time.time()})
@@ -472,6 +502,17 @@ def run_game_job(job_id, url, username, engine):
                 "created_at": time.time(),
             },
         )
+    except TimeoutError:
+        write_json(
+            path,
+            {
+                "job_id": job_id,
+                "status": "error",
+                "code": "busy",
+                "message": "Background data collection is keeping the connection busy. Try again in a minute.",
+                "created_at": time.time(),
+            },
+        )
     except Exception:
         logger.exception("Game analysis failed for job %s", job_id)
         write_json(
@@ -490,20 +531,27 @@ def run_game_job(job_id, url, username, engine):
 
 
 @app.post("/api/games")
-def analyze_game(payload: GameRequest):
+def analyze_game(payload: GameRequest, request: Request):
     try:
-        platform = platform_of(payload.url)
+        normalized_url = normalize_game_reference(payload.url)
+        platform = platform_of(normalized_url)
         username = normalize_username(payload.username) if payload.username else ""
+        if not username:
+            user = current_user(request)
+            linked = database.linked_accounts(DATA, user["id"]) if user else []
+            username = next(
+                (account["username"] for account in linked if account["provider"] == platform), ""
+            )
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
     key = ":".join(
         [
             platform,
-            payload.url.strip(),
+            normalized_url,
             username,
             "engine" if payload.engine else "quiet",
-            *(str(model_status(p, platform)) for p in POOLS),
-            "g1",
+            *(str(game_model_status(p, platform)) for p in POOLS),
+            "g3",
         ]
     )
     job_id = hashlib.sha256(key.encode()).hexdigest()[:32]
@@ -520,15 +568,13 @@ def analyze_game(payload: GameRequest):
             DATA / "jobs" / f"{job_id}.json",
             {"job_id": job_id, "status": "pending", "created_at": time.time()},
         )
-        app.state.executor.submit(run_game_job, job_id, payload.url.strip(), username, payload.engine)
+        app.state.executor.submit(run_game_job, job_id, normalized_url, username, payload.engine)
     return JSONResponse({"job_id": job_id, "status": "pending"}, status_code=202)
 
 
 @app.get("/api/games/{job_id}")
 @app.get("/api/analyses/{job_id}")
 def job(job_id: str):
-    import re
-
     if not re.fullmatch(r"[a-f0-9]{32}", job_id):
         raise HTTPException(404, "Unknown report")
     result = read_json(DATA / "jobs" / f"{job_id}.json")
