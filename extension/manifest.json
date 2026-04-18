@@ -1,14 +1,28 @@
 {
   "manifest_version": 3,
-  "name": "Fairplay Lab — local history",
-  "version": "0.1.0",
-  "description": "Manually review completed Chess.com history with your local Fairplay Lab service. No game controls or live analysis.",
-  "permissions": ["activeTab", "storage"],
-  "host_permissions": ["http://127.0.0.1:8000/*"],
-  "action": {
-    "default_popup": "popup.html",
-    "default_title": "Review player history"
-  },
+  "name": "FoulPlay.ai — opponent check",
+  "version": "0.2.0",
+  "description": "Checks the public history of the opponent you are paired with through FoulPlay.ai. Reads names only, never moves.",
+  "permissions": ["activeTab", "storage", "scripting"],
+  "host_permissions": [
+    "http://127.0.0.1:8000/*",
+    "https://www.chess.com/*",
+    "https://chess.com/*",
+    "https://lichess.org/*"
+  ],
+  "background": { "service_worker": "background.js" },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://www.chess.com/*",
+        "https://chess.com/*",
+        "https://lichess.org/*"
+      ],
+      "js": ["pairing.js", "content.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "action": { "default_popup": "popup.html", "default_title": "FoulPlay.ai" },
   "content_security_policy": {
     "extension_pages": "script-src 'self'; object-src 'none'; connect-src http://127.0.0.1:8000"
   }
