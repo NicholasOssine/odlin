@@ -357,6 +357,39 @@ def edit_distance(left, right):
     return previous[-1]
 
 
+def known_usernames(platform):
+    names = set()
+    platform_hint = "lichess" if platform == "lichess" else ""
+    for directory in DATA.glob("*snapshots*"):
+        if (
+            not directory.is_dir()
+            or (platform_hint and platform_hint not in directory.name.lower())
+            or (not platform_hint and "lichess" in directory.name.lower())
+        ):
+            continue
+        for path in directory.glob("*.json"):
+            name = re.sub(r"-(?:rapid|blitz)$", "", path.stem, flags=re.I)
+            if re.fullmatch(r"[a-zA-Z0-9_-]{2,50}", name):
+                names.add(name.lower())
+    for path in (DATA / "jobs").glob("*.json"):
+        report = (read_json(path) or {}).get("report") or {}
+        if report.get("platform") == platform and report.get("username"):
+            names.add(str(report["username"]).lower())
+    return names
+
+
+def username_suggestions(username, platform, limit=3):
+    live = live_username_suggestions(username, platform, limit)
+    threshold = max(1, min(3, len(username) // 4))
+    ranked = sorted(
+        (edit_distance(username, candidate), candidate)
+        for candidate in known_usernames(platform)
+        if candidate != username
+    )
+    local = [candidate for distance, candidate in ranked if distance <= threshold]
+    return list(dict.fromkeys([*live, *local]))[:limit]
+
+
 def typo_candidates(username, limit=120):
     keyboard = {
         "q": "wa",
@@ -410,6 +443,64 @@ def typo_candidates(username, limit=120):
     return [value for value in dict.fromkeys(values) if 2 <= len(value) <= 50][:limit]
 
 
+def live_username_suggestions(username, platform, limit=3):
+    headers = {"User-Agent": "FairplayLab/0.1 (username correction)", "Accept": "application/json"}
+    if platform == "lichess":
+        try:
+            response = httpx.get(
+                "https://lichess.org/api/player/autocomplete",
+                params={"term": username, "object": "true"},
+                headers=headers,
+                timeout=8,
+                follow_redirects=False,
+            )
+            payload = response.json() if response.status_code == 200 else {}
+            rows = payload.get("result", payload if isinstance(payload, list) else [])
+            names = [
+                str(row.get("name") or row.get("username") or row.get("id", "")).lower()
+                for row in rows
+                if isinstance(row, dict)
+            ]
+            ranked = sorted(
+                (edit_distance(username, name), name) for name in names if name and name != username
+            )
+            return [name for distance, name in ranked if distance <= max(2, len(username) // 4)][:limit]
+        except (httpx.HTTPError, ValueError, TypeError):
+            return []
+
+    candidates = typo_candidates(username)
+
+    def verify(candidate):
+        try:
+            response = httpx.get(
+                f"https://api.chess.com/pub/player/{candidate}",
+                headers=headers,
+                timeout=5,
+                follow_redirects=False,
+            )
+            if response.status_code == 200:
+                profile = response.json()
+                found = str(profile.get("username", candidate)).lower()
+                return (found, profile) if found != username else None
+        except (httpx.HTTPError, ValueError, TypeError):
+            pass
+        return None
+
+    with ThreadPoolExecutor(max_workers=8) as executor:
+        found = [result for result in executor.map(verify, candidates) if result]
+    ranked = sorted(
+        found,
+        key=lambda item: (
+            edit_distance(username, item[0]),
+            -bool(item[1].get("verified")),
+            -bool(item[1].get("title")),
+            -int(item[1].get("followers") or 0),
+            -int(item[1].get("last_online") or 0),
+        ),
+    )
+    return list(dict.fromkeys(candidate for candidate, _ in ranked))[:limit]
+
+
 @app.get("/api/health")
 def health():
     models = {platform: {pool: model_status(pool, platform) for pool in POOLS} for platform in PLATFORMS}
@@ -456,17 +547,38 @@ def run_job(job_id, username, pool, platform):
                 "created_at": time.time(),
             },
         )
-        report = account_report(SOURCES[platform]().history(username), pool, platform)
+        retrieval_pool = pool
+        history = live_source(platform).history(
+            username,
+            months=ARCHIVE_SEARCH_MONTHS,
+            target_pool=retrieval_pool,
+            target_games=50,
+        )
+        report = account_report(history, pool, platform)
         report["report_id"] = job_id
         write_json(path, {"job_id": job_id, "status": "ready", "report": report, "created_at": time.time()})
     except SourceError as exc:
+        suggestions = username_suggestions(username, platform) if exc.code == "not_found" else []
+        message = "User not found." if suggestions else str(exc)
         write_json(
             path,
             {
                 "job_id": job_id,
                 "status": "error",
                 "code": exc.code,
-                "message": str(exc),
+                "message": message,
+                "suggestions": suggestions,
+                "created_at": time.time(),
+            },
+        )
+    except TimeoutError:
+        write_json(
+            path,
+            {
+                "job_id": job_id,
+                "status": "error",
+                "code": "busy",
+                "message": "Background data collection is keeping the connection busy. Try again in a minute.",
                 "created_at": time.time(),
             },
         )
