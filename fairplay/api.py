@@ -504,7 +504,16 @@ def live_username_suggestions(username, platform, limit=3):
 @app.get("/api/health")
 def health():
     models = {platform: {pool: model_status(pool, platform) for pool in POOLS} for platform in PLATFORMS}
-    return {"status": "ok", "local_only": True, "models": models, "engine": bool(engine_path())}
+    game_models = {
+        platform: {pool: game_model_status(pool, platform) for pool in POOLS} for platform in PLATFORMS
+    }
+    return {
+        "status": "ok",
+        "database": "ready",
+        "models": models,
+        "game_models": game_models,
+        "engine": bool(engine_path()),
+    }
 
 
 def account_report(history, pool=None, platform="chess.com"):
@@ -615,7 +624,7 @@ def analyze(payload: AnalysisRequest):
             username,
             payload.pool or "auto",
             *(str(model_status(p, payload.platform)) for p in POOLS),
-            "v3",
+            "v10",
         ]
     )
     job_id = hashlib.sha256(key.encode()).hexdigest()[:32]
