@@ -2,19 +2,80 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <title>Fairplay Lab</title>
+    <title>FoulPlay.ai</title>
     <link rel="stylesheet" href="popup.css" />
   </head>
   <body>
     <header>
-      <svg width="16" height="16" viewBox="0 0 18 18" aria-hidden="true">
-        <rect width="18" height="18" rx="2" fill="var(--panel)" />
-        <rect width="9" height="9" fill="var(--dim)" />
-        <rect x="9" y="9" width="9" height="9" fill="var(--dim)" /></svg
-      ><b>Fairplay</b><span>lab</span>
+      <span class="mark"
+        ><svg width="16" height="16" viewBox="0 0 18 18" aria-hidden="true">
+          <circle cx="9" cy="9" r="8" fill="none" stroke="var(--good)" />
+          <circle cx="6" cy="9" r="1.5" fill="var(--good)" />
+          <circle cx="11.5" cy="5.5" r="1.5" fill="var(--good)" />
+          <circle cx="12" cy="12.5" r="1.5" fill="var(--good)" /></svg
+        ><b>FoulPlay<span>.ai</span></b></span
+      >
+      <button
+        id="find"
+        class="find"
+        type="button"
+        aria-label="Look up a player"
+        title="Look up a player"
+        aria-expanded="false"
+        aria-controls="lookup"
+      >
+        <svg
+          class="i-find"
+          width="16"
+          height="16"
+          viewBox="0 0 16 16"
+          aria-hidden="true"
+        >
+          <circle
+            cx="7"
+            cy="7"
+            r="4.5"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.6"
+          />
+          <path
+            d="M10.5 10.5 14 14"
+            stroke="currentColor"
+            stroke-width="1.6"
+            stroke-linecap="round"
+          />
+        </svg>
+        <svg
+          class="i-close"
+          width="16"
+          height="16"
+          viewBox="0 0 16 16"
+          aria-hidden="true"
+        >
+          <path
+            d="M4 4l8 8M12 4l-8 8"
+            stroke="currentColor"
+            stroke-width="1.6"
+            stroke-linecap="round"
+          />
+        </svg>
+      </button>
     </header>
     <main>
-      <form id="form">
+      <section class="verdict" aria-live="polite">
+        <strong id="score"></strong>
+        <p id="word">Waiting for a game</p>
+        <p class="meta">
+          <span id="note"></span
+          ><a id="open" hidden target="_blank" rel="noreferrer">Full report</a>
+        </p>
+      </section>
+      <div id="plate" class="plate empty">
+        <span id="initial" class="initial" aria-hidden="true"></span
+        ><span id="name">Opponent</span><span id="where"></span>
+      </div>
+      <form id="lookup" class="plate" hidden>
         <label class="sr-only" for="username">Chess.com username</label
         ><input
           id="username"
@@ -26,14 +87,17 @@
           autocomplete="off"
         /><button id="submit" type="submit">Check</button>
       </form>
-      <section id="result" aria-live="polite" hidden>
-        <strong id="score"></strong>
-        <p id="word"></p>
-        <p id="message"></p>
-        <a id="open" hidden target="_blank" rel="noreferrer">Full report</a>
-      </section>
-      <footer>A rank against unmarked accounts, not proof of cheating.</footer>
+      <div id="board" class="board" aria-hidden="true"></div>
+      <label class="auto"
+        ><input id="auto" type="checkbox" role="switch" checked /><span
+          >Check opponents automatically</span
+        ></label
+      >
+      <p id="caveat" class="caveat" hidden>
+        A risk percentile against peers, never proof of cheating.
+      </p>
     </main>
+    <script src="verdict.js"></script>
     <script src="popup.js"></script>
   </body>
 </html>
