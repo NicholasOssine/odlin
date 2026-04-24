@@ -22,7 +22,7 @@ dependencies = [
 dev = ["ruff>=0.12"]
 
 [tool.setuptools]
-packages = ["fairplay"]
+packages = ["fairplay", "research"]
 
 [tool.ruff]
 line-length = 110
