@@ -726,3 +726,11 @@ def active_scorer(pool, platform="chess.com", artifacts=ARTIFACTS):
     if directory.parent != artifacts.resolve():
         raise ValueError("Invalid active artifact path")
     return Scorer(directory)
+
+
+def calibrated_scores(rows, margins, references, estimator=PERCENTILE_ESTIMATOR, minimum=1):
+    scores = []
+    for row, margin in zip(rows, margins):
+        peers = references.get(str(band(row["features"]["rating"])), [])
+        scores.append(round(percentile(margin, peers, estimator), 1) if len(peers) >= minimum else np.nan)
+    return np.asarray(scores)

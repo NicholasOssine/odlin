@@ -531,3 +531,78 @@ def score_eligibility(snap):
         and c["eligible_clock_moves"] >= 200
         and c["clock_fraction"] >= 0.7
     )
+
+
+def with_games_recomputed(snap, games):
+    snap = dict(snap)
+    snap["games"] = games
+    features = {name: None for name in FEATURES}
+    features["account_age_log"] = snap["features"].get("account_age_log")
+    all_moves = [m for g in games for m in g["moves"]]
+    eligible = [m for m in all_moves if m["eligible"]]
+    times = np.array([m["seconds"] for m in eligible])
+    if games:
+        ratings = np.array([g["rating"] for g in games])
+        day_span = max(1, (games[-1]["ended_at"] - games[0]["ended_at"]) / 86400 + 1)
+        streak = best = 0
+        for g in games:
+            streak = streak + 1 if g["score"] == 1 else 0
+            best = max(streak, best)
+        features.update(
+            rating=float(ratings[-1]),
+            rating_gain=float(ratings[-1] - ratings[0]),
+            rating_slope=finite(np.polyfit(np.arange(len(games)), ratings, 1)[0]) if len(games) > 1 else None,
+            rating_volatility=finite(np.std(np.diff(ratings))) if len(games) > 1 else None,
+            result_residual=mean([g["score"] - g["expected_score"] for g in games]),
+            win_rate=mean([g["score"] == 1 for g in games]),
+            longest_win_streak=best,
+            games_per_day=len(games) / day_span,
+            active_day_fraction=len({int(g["ended_at"] // 86400) for g in games}) / day_span,
+            opponent_repeat_share=1 - len({g["opponent"].lower() for g in games}) / len(games),
+        )
+    if len(times):
+        counts, _ = np.histogram(times, bins=[0, 1, 2, 4, 8, 16, 32, 64, np.inf])
+        probabilities = counts[counts > 0] / len(times)
+        logs = np.log1p(times)
+        features.update(
+            median_seconds=median(times),
+            time_iqr_ratio=finite(
+                (np.percentile(times, 75) - np.percentile(times, 25)) / max(1, np.median(times))
+            ),
+            log_time_mad=median(abs(logs - np.median(logs))),
+            time_entropy=finite(-np.sum(probabilities * np.log2(probabilities))),
+            band_5_8_share=mean((times >= 5) & (times <= 8)),
+            time_branch_correlation=corr(logs, [m["branching"] for m in eligible]),
+        )
+    if all_moves:
+        features.update(
+            near_zero_share=mean([m["seconds"] <= 1 for m in all_moves]),
+            scramble_share=mean([m["clock_fraction"] <= 0.1 for m in all_moves]),
+            forced_median=median([m["seconds"] for m in all_moves if m["forced"]]),
+            recapture_median=median([m["seconds"] for m in all_moves if m["recapture"]]),
+        )
+    ac = []
+    for g in games:
+        ts = [math.log1p(m["seconds"]) for m in g["moves"] if m["eligible"]]
+        value = corr(ts[:-1], ts[1:])
+        if value is not None:
+            ac.append(value)
+    features["time_autocorrelation"] = mean(ac)
+    medians = [g["median_seconds"] for g in games if g["median_seconds"] is not None]
+    features["game_median_spread"] = finite(np.std(medians)) if medians else None
+    trajectory = account_trajectory(games)
+    features.update(trajectory)
+    total = sum(g["total_moves"] for g in games)
+    prior = snap["coverage"]
+    snap["features"] = features
+    snap["trajectory_candidates"] = trajectory
+    snap["coverage"] = {
+        "games": len(games),
+        "clock_games": sum(bool(g["moves"]) for g in games),
+        "valid_clock_moves": len(all_moves),
+        "eligible_clock_moves": len(eligible),
+        "clock_fraction": len(all_moves) / total if total else 0,
+        "excluded_games": prior.get("excluded_games", 0),
+        "invalid_clocks": sum(g["invalid_clocks"] for g in games),
+    }
+    return snap
