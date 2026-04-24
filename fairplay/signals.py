@@ -176,6 +176,12 @@ DETECTORS = [
     "flawless_run",
     "sharp_and_flat",
 ]
+PATTERNS = [f"{name}_{kind}" for name in DETECTORS for kind in ("share", "count")] + [
+    "flat_variation_low",
+    "metronome_peak",
+    "win_streak_flat",
+    "short_long_split",
+]
 
 
 def _variation(seconds):
@@ -223,3 +229,25 @@ def game_patterns(game):
         "variation": variation,
         "band_share": band_share,
     }
+
+
+def pattern_signals(games):
+    result = dict.fromkeys(PATTERNS)
+    found = [(g, p) for g in games for p in [game_patterns(g)] if p]
+    if not found:
+        return result
+    for name in DETECTORS:
+        hits = sum(p[name] for _, p in found)
+        result[f"{name}_share"], result[f"{name}_count"] = hits / len(found), hits
+    variations = sorted(p["variation"] for _, p in found)
+    wins = [p["variation"] for g, p in found if g["score"] == 1]
+    losses = [p["variation"] for g, p in found if g["score"] == 0]
+    result.update(
+        flat_variation_low=float(np.mean(variations[:5])),
+        metronome_peak=float(np.mean(sorted((p["band_share"] for _, p in found), reverse=True)[:5])),
+        win_streak_flat=float(np.mean(wins) - np.mean(losses)) if wins and losses else None,
+        short_long_split=float(
+            np.std([g["total_moves"] for g in games]) / max(1, np.mean([g["total_moves"] for g in games]))
+        ),
+    )
+    return result
