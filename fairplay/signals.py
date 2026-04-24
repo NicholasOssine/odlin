@@ -145,3 +145,81 @@ def tempo_signals(games):
             np.mean([(m["clock_fraction"] if m["clock_fraction"] is not None else 1) <= 0.2 for m in moves])
         )
     return result
+
+
+def game_vectors(games):
+    rows, previous = [], None
+    for g in games:
+        shape = game_features(g)
+        pause = None if previous is None else math.log1p(max(0, g["ended_at"] - previous) / 3600)
+        previous = g["ended_at"]
+        rows.append(
+            [
+                g["score"],
+                g["score"] - g["expected_score"],
+                (g["opponent_rating"] - g["rating"]) / 400,
+                g["rating"] / 1000,
+                math.log1p(g["total_moves"]),
+                pause,
+            ]
+            + [shape.get(name) for name in TIMING_SHAPES]
+        )
+    return np.array([[np.nan if v is None else v for v in row] for row in rows], dtype=np.float32)
+
+
+DETECTORS = [
+    "flat_game",
+    "flat_stretch",
+    "no_instant",
+    "metronome",
+    "slow_obvious",
+    "flawless_run",
+    "sharp_and_flat",
+]
+
+
+def _variation(seconds):
+    values = np.asarray(seconds, dtype=float) + 0.1
+    return float(values.std() / values.mean())
+
+
+def game_patterns(game):
+    moves = game["moves"][1:]
+    seconds = [m["seconds"] for m in moves]
+    middle = [m["seconds"] for m in moves if m["eligible"]]
+    if len(seconds) < 14 or len(middle) < 10:
+        return None
+    variation = _variation(seconds)
+    stretch = False
+    for start in range(0, len(seconds) - 13):
+        window = sorted(seconds[start : start + 14])[1:-1]
+        if sum(v == 0 for v in window) < 4 and _variation(window) < 0.14:
+            stretch = True
+            break
+    ordered = np.sort(np.asarray(middle, dtype=float))
+    band_share = max(
+        (float(np.sum((ordered >= low) & (ordered <= low + 2.5))) for low in ordered[ordered >= 3]),
+        default=0.0,
+    ) / len(ordered)
+    easy = [m["seconds"] for m in moves if m["forced"] or m["recapture"]]
+    other = [m["seconds"] for m in moves if m["eligible"] and not (m["forced"] or m["recapture"])]
+    slow_obvious = (
+        len(easy) >= 3
+        and len(other) >= 5
+        and np.median(easy) >= 3
+        and np.median(easy) >= 0.8 * np.median(other)
+    )
+    instant = sum(v < 0.5 for v in seconds)
+    strong_win = game["score"] == 1 and game["opponent_rating"] >= game["rating"] - 25
+    flat = variation < 0.4
+    return {
+        "flat_game": flat,
+        "flat_stretch": stretch,
+        "no_instant": instant <= len(seconds) / 20,
+        "metronome": band_share >= 0.5,
+        "slow_obvious": bool(slow_obvious),
+        "flawless_run": strong_win and game["total_moves"] >= 25,
+        "sharp_and_flat": strong_win and variation < 0.6,
+        "variation": variation,
+        "band_share": band_share,
+    }
