@@ -7,11 +7,15 @@ import sys
 import warnings
 from pathlib import Path
 
+import lightgbm as lgb
 import numpy as np
+from sklearn.ensemble import ExtraTreesClassifier, HistGradientBoostingClassifier, RandomForestClassifier
 from sklearn.impute import SimpleImputer
 from sklearn.linear_model import LogisticRegression
+from sklearn.neural_network import MLPClassifier
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import QuantileTransformer, StandardScaler
+from sklearn.svm import SVC
 
 from fairplay.engine_features import CONTEXT_ENGINE_FEATURES, aggregate
 from fairplay.features import ENGINE_FEATURES
@@ -112,3 +116,108 @@ def current_logistic(x, y):
         LogisticRegression(C=0.2, class_weight="balanced", max_iter=500, random_state=42),
     )
     return model.fit(x, y).decision_function
+
+
+def boosted(**options):
+    def build(x, y):
+        settings = (
+            dict(
+                n_estimators=300,
+                learning_rate=0.02,
+                num_leaves=7,
+                max_depth=3,
+                min_child_samples=40,
+                reg_lambda=10,
+                subsample=0.8,
+                subsample_freq=1,
+                colsample_bytree=0.7,
+                class_weight="balanced",
+                verbosity=-1,
+                n_jobs=8,
+                random_state=42,
+            )
+            | options
+        )
+        model = lgb.LGBMClassifier(**settings).fit(x, y)
+        return lambda z: model.predict_proba(z, raw_score=True)
+
+    return build
+
+
+def logit(p):
+    p = np.clip(p, 1e-4, 1 - 1e-4)
+    return np.log(p / (1 - p))
+
+
+def forest(kind, **options):
+    def build(x, y):
+        model = make_pipeline(
+            SimpleImputer(strategy="median", add_indicator=True, keep_empty_features=True), kind(**options)
+        ).fit(x, y)
+        return lambda z: logit(model.predict_proba(z)[:, 1])
+
+    return build
+
+
+def mlp(x, y):
+    positives = np.where(y == 1)[0]
+    ix = np.r_[
+        np.arange(len(y)), np.tile(positives, max(0, int((y == 0).sum() / max(1, len(positives))) // 2))
+    ]
+    models = [
+        make_pipeline(
+            SimpleImputer(strategy="median", add_indicator=True, keep_empty_features=True),
+            QuantileTransformer(n_quantiles=200, output_distribution="normal"),
+            MLPClassifier((32, 16), alpha=2.0, max_iter=300, random_state=s),
+        ).fit(x[ix], y[ix])
+        for s in range(3)
+    ]
+    return lambda z: logit(np.mean([m.predict_proba(z)[:, 1] for m in models], axis=0))
+
+
+def svm(x, y):
+    model = make_pipeline(
+        SimpleImputer(strategy="median", add_indicator=True, keep_empty_features=True),
+        QuantileTransformer(n_quantiles=200, output_distribution="normal"),
+        SVC(C=0.3, gamma=0.01, class_weight="balanced"),
+    )
+    return model.fit(x, y).decision_function
+
+
+def blend(*builders):
+    def build(x, y):
+        parts = [b(x, y) for b in builders]
+        scales = [(np.mean(p(x)), np.std(p(x)) + 1e-9) for p in parts]
+        return lambda z: np.mean([(p(z) - m) / s for p, (m, s) in zip(parts, scales)], axis=0)
+
+    return build
+
+
+EXTRA_TREES = forest(
+    ExtraTreesClassifier,
+    n_estimators=500,
+    min_samples_leaf=15,
+    max_features=0.5,
+    class_weight="balanced",
+    n_jobs=8,
+    random_state=42,
+)
+FOREST = forest(
+    RandomForestClassifier,
+    n_estimators=500,
+    min_samples_leaf=15,
+    max_features="sqrt",
+    class_weight="balanced_subsample",
+    n_jobs=8,
+    random_state=42,
+)
+HIST = forest(
+    HistGradientBoostingClassifier,
+    learning_rate=0.02,
+    max_iter=300,
+    max_leaf_nodes=7,
+    min_samples_leaf=40,
+    l2_regularization=10,
+    class_weight="balanced",
+    random_state=42,
+)
