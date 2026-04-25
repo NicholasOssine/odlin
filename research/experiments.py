@@ -12,6 +12,8 @@ import numpy as np
 from sklearn.ensemble import ExtraTreesClassifier, HistGradientBoostingClassifier, RandomForestClassifier
 from sklearn.impute import SimpleImputer
 from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import average_precision_score, roc_auc_score, roc_curve
+from sklearn.model_selection import StratifiedKFold
 from sklearn.neural_network import MLPClassifier
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import QuantileTransformer, StandardScaler
@@ -19,6 +21,7 @@ from sklearn.svm import SVC
 
 from fairplay.engine_features import CONTEXT_ENGINE_FEATURES, aggregate
 from fairplay.features import ENGINE_FEATURES
+from fairplay.ml import MIN_REFERENCE, band, calibrated_scores
 from fairplay.signals import FORM, TEMPO
 from research.build_dataset import OUT
 from research.deepsets import DeepSets
@@ -329,3 +332,98 @@ def fit_predict(spec, train, groups):
         ]
     predict = builder(table(train, names), y)
     return [predict(table(group, names)) if group else np.array([]) for group in groups]
+
+
+def peers(reference, margins):
+    out = {}
+    for row, margin in zip(reference, margins):
+        out.setdefault(str(band(row["features"]["rating"])), []).append(float(margin))
+    return out
+
+
+def measure(evaluate, scores, titled, titled_scores):
+    y = np.array([r["label"] for r in evaluate])
+    ok = np.isfinite(scores)
+    y, scores = y[ok], scores[ok]
+    fpr, tpr, _ = roc_curve(y, scores)
+    stress = titled_scores[np.isfinite(titled_scores)]
+    return {
+        "auc": float(roc_auc_score(y, scores)),
+        "ap": float(average_precision_score(y, scores)),
+        "recall_at_2pct_fpr": float(np.interp(0.02, fpr, tpr)),
+        "recall_at_10pct_fpr": float(np.interp(0.10, fpr, tpr)),
+        "recall98": float(np.mean(scores[y == 1] >= 98)),
+        "flag98": float(np.mean(scores[y == 0] >= 98)),
+        "recall75": float(np.mean(scores[y == 1] >= 75)),
+        "flag75": float(np.mean(scores[y == 0] >= 75)),
+        "titled98": float(np.mean(stress >= 98)) if len(stress) else None,
+        "scored": int(ok.sum()),
+        "positives": int(y.sum()),
+    }
+
+
+def split(rows):
+    plain = [r for r in rows if not r["title"] and not norm_member(r)]
+    development = [r for r in plain if r["role"] in {"train", "validation"}]
+    reference = [r for r in plain if r["role"] == "reference" and r["label"] == 0]
+    test = [r for r in plain if r["role"] == "test"]
+    titled = sorted(
+        [r for r in rows if r["title"]],
+        key=lambda r: hashlib.sha256(f"titled-split:{r['account_id']}".encode()).digest(),
+    )
+    cut = int(len(titled) * 0.4)
+    return development, reference, test, titled[:cut], titled[cut:]
+
+
+def cross_validate(name, only=None, repeats=2):
+    rows, _ = load(name)
+    add_null_residuals(rows)
+    development, reference, _, titled, _ = split(rows)
+    y = np.array([r["label"] for r in development])
+    print(
+        name,
+        "development",
+        len(development),
+        "positive",
+        int(y.sum()),
+        "reference",
+        len(reference),
+        "titled",
+        len(titled),
+        flush=True,
+    )
+    path = OUT / f"cv-{name}.json"
+    results = json.loads(path.read_text()) if path.exists() else {}
+    for label, spec in candidates(rows).items():
+        if only and not any(key in label for key in only):
+            continue
+        folds = []
+        for repeat in range(repeats):
+            for train_index, held_index in StratifiedKFold(5, shuffle=True, random_state=repeat).split(
+                development, y
+            ):
+                train = [development[i] for i in train_index]
+                held = [development[i] for i in held_index]
+                held_m, ref_m, titled_m = fit_predict(spec, train, [held, reference, titled])
+                table_ = peers(reference, ref_m)
+                folds.append(
+                    measure(
+                        held,
+                        calibrated_scores(held, held_m, table_, minimum=MIN_REFERENCE),
+                        titled,
+                        calibrated_scores(titled, titled_m, table_, minimum=MIN_REFERENCE),
+                    )
+                )
+        results[label] = {
+            key: float(np.mean([f[key] for f in folds if f[key] is not None]))
+            if any(f[key] is not None for f in folds)
+            else None
+            for key in folds[0]
+        }
+        results[label]["ap_std"] = float(np.std([f["ap"] for f in folds]))
+        path.write_text(json.dumps(results, indent=1))
+        r = results[label]
+        print(
+            f"{label:42s} ap {r['ap']:.3f} auc {r['auc']:.3f} r@2% {r['recall_at_2pct_fpr']:.3f} r@10% {r['recall_at_10pct_fpr']:.3f} | 98: {r['recall98']:.3f}/{r['flag98']:.3f} titled {r['titled98']} | 75: {r['recall75']:.3f}/{r['flag75']:.3f}",
+            flush=True,
+        )
