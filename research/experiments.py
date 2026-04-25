@@ -19,7 +19,9 @@ from sklearn.svm import SVC
 
 from fairplay.engine_features import CONTEXT_ENGINE_FEATURES, aggregate
 from fairplay.features import ENGINE_FEATURES
+from fairplay.signals import FORM, TEMPO
 from research.build_dataset import OUT
+from research.deepsets import DeepSets
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -88,6 +90,63 @@ def norm_member(row):
         and row["role"] in {"train", "validation"}
         and hashlib.sha256(f"null:{row['account_id']}".encode()).digest()[0] < 52
     )
+
+
+def add_null_residuals(rows):
+    null_rows = [r for r in rows if norm_member(r)]
+    positions = [p for r in null_rows for p in r["positions"]]
+    if len(positions) < 2000:
+        return
+
+    def inputs(items):
+        return np.array(
+            [
+                [
+                    p["rating"],
+                    p["ply"],
+                    p["branching"],
+                    p["best_gap"],
+                    np.nan if p["clock_fraction"] is None else p["clock_fraction"],
+                    p["material"],
+                ]
+                for p in items
+            ],
+            dtype=float,
+        )
+
+    x = inputs(positions)
+    options = dict(
+        n_estimators=200,
+        num_leaves=15,
+        min_child_samples=100,
+        learning_rate=0.03,
+        verbosity=-1,
+        n_jobs=8,
+        random_state=7,
+    )
+    match = lgb.LGBMClassifier(**options).fit(x, [p["top1"] for p in positions])
+    loss = lgb.LGBMRegressor(**options).fit(x, np.log1p([p["cp_loss"] for p in positions]))
+    clean = lgb.LGBMClassifier(**options).fit(x, [p["cp_loss"] <= 10 for p in positions])
+    pace = lgb.LGBMRegressor(**options).fit(x, np.log1p([p["seconds"] for p in positions]))
+    loss_scale = float(np.std(np.log1p([p["cp_loss"] for p in positions]) - loss.predict(x)))
+    for row in rows:
+        if not row["positions"]:
+            continue
+        items = row["positions"]
+        xi = inputs(items)
+        expected = match.predict_proba(xi)[:, 1]
+        observed = np.array([p["top1"] for p in items])
+        residual = (np.log1p([p["cp_loss"] for p in items]) - loss.predict(xi)) / loss_scale
+        timing = np.log1p([p["seconds"] for p in items]) - pace.predict(xi)
+        row["features"].update(
+            match_z=float((observed - expected).sum() / np.sqrt((expected * (1 - expected)).sum() + 1e-9)),
+            loss_residual=float(residual.mean()),
+            clean_excess=float(
+                np.mean(np.array([p["cp_loss"] <= 10 for p in items]) - clean.predict_proba(xi)[:, 1])
+            ),
+            move_time_residual=float(timing.mean()),
+            move_time_residual_spread=float(timing.std()),
+        )
 
 
 def table(rows, names):
@@ -221,3 +280,52 @@ HIST = forest(
     class_weight="balanced",
     random_state=42,
 )
+
+
+def candidates(rows):
+    everything = CURRENT + TIMING + FORM + TEMPO
+    has_engine = np.mean([bool(r["positions"]) for r in rows]) > 0.5
+    sets = {
+        "current": CURRENT,
+        "current+gap": CURRENT + GAP,
+        "current+timing": CURRENT + TIMING,
+        "current+form": CURRENT + FORM,
+        "current+tempo": CURRENT + TEMPO,
+        "all_play": everything,
+        "all_play+gap": everything + GAP,
+    }
+    if has_engine:
+        sets |= {
+            "current+engine": CURRENT + ENGINE,
+            "current+engine+null": CURRENT + ENGINE + NULL,
+            "everything": everything + GAP + ENGINE + NULL,
+        }
+    out = {"baseline_live_recipe": (CURRENT, current_logistic)}
+    for label, names in sets.items():
+        out[f"logistic[{label}]"] = (names, linear())
+        out[f"lightgbm[{label}]"] = (names, boosted())
+    widest = sets.get("everything", sets["all_play+gap"])
+    for label, names in [("widest", widest), ("current+form", CURRENT + FORM + GAP)]:
+        out[f"extra_trees[{label}]"] = (names, EXTRA_TREES)
+        out[f"random_forest[{label}]"] = (names, FOREST)
+        out[f"hist_boost[{label}]"] = (names, HIST)
+        out[f"mlp[{label}]"] = (names, mlp)
+        out[f"svm_rbf[{label}]"] = (names, svm)
+        out[f"blend[{label}]"] = (names, blend(linear(), boosted(), EXTRA_TREES))
+    out["deep_sets[games+current]"] = (CURRENT, DeepSets(window=0))
+    out["sequence_net[games+current]"] = (CURRENT, DeepSets(window=1))
+    out["deep_sets[games+widest]"] = (widest, DeepSets(window=0))
+    return out
+
+
+def fit_predict(spec, train, groups):
+    names, builder = spec
+    y = np.array([r["label"] for r in train])
+    if isinstance(builder, DeepSets):
+        model = DeepSets(builder.window).fit([r["sequence"] for r in train], table(train, names), y)
+        return [
+            model.margin([r["sequence"] for r in group], table(group, names)) if group else np.array([])
+            for group in groups
+        ]
+    predict = builder(table(train, names), y)
+    return [predict(table(group, names)) if group else np.array([]) for group in groups]
