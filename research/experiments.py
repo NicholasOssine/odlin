@@ -19,16 +19,16 @@ from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import QuantileTransformer, StandardScaler
 from sklearn.svm import SVC
 
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+warnings.filterwarnings("ignore")
+
 from fairplay.engine_features import CONTEXT_ENGINE_FEATURES, aggregate
 from fairplay.features import ENGINE_FEATURES
 from fairplay.ml import MIN_REFERENCE, band, calibrated_scores
 from fairplay.signals import FORM, TEMPO
 from research.build_dataset import OUT
 from research.deepsets import DeepSets
-
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
-warnings.filterwarnings("ignore")
 
 CURRENT = [
     "account_age_log",
@@ -427,3 +427,55 @@ def cross_validate(name, only=None, repeats=2):
             f"{label:42s} ap {r['ap']:.3f} auc {r['auc']:.3f} r@2% {r['recall_at_2pct_fpr']:.3f} r@10% {r['recall_at_10pct_fpr']:.3f} | 98: {r['recall98']:.3f}/{r['flag98']:.3f} titled {r['titled98']} | 75: {r['recall75']:.3f}/{r['flag75']:.3f}",
             flush=True,
         )
+
+
+def final_test(name, labels):
+    rows, _ = load(name)
+    add_null_residuals(rows)
+    development, reference, test, _, titled = split(rows)
+    specs = candidates(rows)
+    y = np.array([r["label"] for r in test])
+    scored = {}
+    for label in labels:
+        test_m, ref_m, titled_m = fit_predict(specs[label], development, [test, reference, titled])
+        table_ = peers(reference, ref_m)
+        scored[label] = calibrated_scores(test, test_m, table_, minimum=MIN_REFERENCE)
+        result = measure(
+            test, scored[label], titled, calibrated_scores(titled, titled_m, table_, minimum=MIN_REFERENCE)
+        )
+        print(
+            name,
+            label,
+            json.dumps({k: round(v, 3) if isinstance(v, float) else v for k, v in result.items()}),
+            flush=True,
+        )
+    base = scored[labels[0]]
+    rng = np.random.default_rng(0)
+    for label in labels[1:]:
+        ok = np.isfinite(base) & np.isfinite(scored[label])
+        a, b, t = base[ok], scored[label][ok], y[ok]
+        deltas = []
+        for _ in range(1000):
+            ix = rng.integers(0, len(t), len(t))
+            if 0 < t[ix].sum() < len(t):
+                deltas.append(
+                    [
+                        average_precision_score(t[ix], b[ix]) - average_precision_score(t[ix], a[ix]),
+                        roc_auc_score(t[ix], b[ix]) - roc_auc_score(t[ix], a[ix]),
+                    ]
+                )
+        low, high = np.quantile(deltas, [0.025, 0.975], axis=0)
+        print(
+            name,
+            label,
+            f"minus {labels[0]}: AP [{low[0]:+.3f}, {high[0]:+.3f}] AUC [{low[1]:+.3f}, {high[1]:+.3f}]",
+            flush=True,
+        )
+
+
+if __name__ == "__main__":
+    mode, name, extra = sys.argv[1], sys.argv[2], sys.argv[3:]
+    if mode == "cv":
+        cross_validate(name, extra or None)
+    else:
+        final_test(name, extra)
