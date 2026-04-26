@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 import lightgbm as lgb
 import numpy as np
 from scipy.special import ndtri
@@ -11,6 +13,7 @@ from sklearn.preprocessing import QuantileTransformer
 
 from .features import GROUPS
 from .signals import FORM, PATTERNS, TEMPO, form_signals, pattern_signals, tempo_signals
+from .storage import read_json, write_json
 
 CLASSIFIER = "pattern_blend"
 ACCOUNT = [
@@ -47,6 +50,8 @@ INPUTS = ACCOUNT + TIMING + FORM + TEMPO + PATTERNS + GAP
 MIN_POOL_GAMES = 20
 for _name in FORM + GAP:
     GROUPS.setdefault(_name, "Account & results")
+for _name in TEMPO + PATTERNS:
+    GROUPS.setdefault(_name, "Move timing")
 
 
 def rating_gap(pools):
@@ -153,6 +158,26 @@ class PatternBlend:
         )
         forest["depth"] = np.array(max(estimator.tree_.max_depth for estimator in trees[1].estimators_))
         return cls(stored, booster, forest)
+
+    def save(self, directory: Path):
+        write_json(
+            directory / "blend.json", {"linear": self.linear, "centre": self.centre, "spread": self.spread}
+        )
+        self.booster.save_model(str(directory / "blend-boost.txt"))
+        np.savez_compressed(directory / "blend-forest.npz", **self.forest)
+
+    @classmethod
+    def load(cls, directory: Path):
+        stored = read_json(directory / "blend.json")
+        with np.load(directory / "blend-forest.npz", allow_pickle=False) as arrays:
+            forest = dict(arrays)
+        return cls(
+            stored["linear"],
+            lgb.Booster(model_file=str(directory / "blend-boost.txt")),
+            forest,
+            stored["centre"],
+            stored["spread"],
+        )
 
     @staticmethod
     def _filled(x, medians, missing):
