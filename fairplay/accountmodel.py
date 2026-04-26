@@ -1,7 +1,13 @@
 from __future__ import annotations
 
+import lightgbm as lgb
 import numpy as np
 from scipy.special import ndtri
+from sklearn.ensemble import ExtraTreesClassifier
+from sklearn.impute import SimpleImputer
+from sklearn.linear_model import LogisticRegression
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import QuantileTransformer
 
 from .features import GROUPS
 from .signals import FORM, PATTERNS, TEMPO, form_signals, pattern_signals, tempo_signals
@@ -72,10 +78,81 @@ def table(rows, names=INPUTS):
     )
 
 
+def fit_blend(x, y):
+    x, y = np.asarray(x, dtype=float), np.asarray(y)
+    linear = make_pipeline(
+        SimpleImputer(strategy="median", add_indicator=True, keep_empty_features=True),
+        QuantileTransformer(n_quantiles=200, output_distribution="normal"),
+        LogisticRegression(C=0.02, class_weight="balanced", max_iter=2000),
+    ).fit(x, y)
+    boost = lgb.LGBMClassifier(
+        n_estimators=300,
+        learning_rate=0.02,
+        num_leaves=7,
+        max_depth=3,
+        min_child_samples=40,
+        reg_lambda=10,
+        subsample=0.8,
+        subsample_freq=1,
+        colsample_bytree=0.7,
+        class_weight="balanced",
+        verbosity=-1,
+        n_jobs=4,
+        random_state=42,
+    ).fit(x, y)
+    trees = make_pipeline(
+        SimpleImputer(strategy="median", add_indicator=True, keep_empty_features=True),
+        ExtraTreesClassifier(
+            n_estimators=500,
+            min_samples_leaf=15,
+            max_features=0.5,
+            class_weight="balanced",
+            n_jobs=4,
+            random_state=42,
+        ),
+    ).fit(x, y)
+    model = PatternBlend.from_fitted(linear, boost.booster_, trees)
+    parts = model._parts(x)
+    model.centre = [float(np.mean(part)) for part in parts]
+    model.spread = [float(np.std(part)) + 1e-9 for part in parts]
+    return model
+
+
 class PatternBlend:
     def __init__(self, linear, booster, forest, centre=None, spread=None):
         self.linear, self.booster, self.forest = linear, booster, forest
         self.centre, self.spread = centre, spread
+
+    @classmethod
+    def from_fitted(cls, linear, booster, trees):
+        imputer, quantile, logistic = linear[0], linear[1], linear[2]
+        stored = {
+            "medians": np.nan_to_num(imputer.statistics_).tolist(),
+            "missing": [] if imputer.indicator_ is None else imputer.indicator_.features_.tolist(),
+            "quantiles": quantile.quantiles_.T.tolist(),
+            "references": quantile.references_.tolist(),
+            "coef": logistic.coef_[0].tolist(),
+            "intercept": float(logistic.intercept_[0]),
+        }
+        offset, parts = 0, {name: [] for name in ["roots", "left", "right", "feature", "threshold", "value"]}
+        for tree in (estimator.tree_ for estimator in trees[1].estimators_):
+            own = np.arange(tree.node_count) + offset
+            leaf = tree.children_left < 0
+            counts = tree.value[:, 0, :]
+            parts["roots"].append([offset])
+            parts["left"].append(np.where(leaf, own, tree.children_left + offset))
+            parts["right"].append(np.where(leaf, own, tree.children_right + offset))
+            parts["feature"].append(np.where(leaf, 0, tree.feature))
+            parts["threshold"].append(tree.threshold)
+            parts["value"].append(counts[:, 1] / counts.sum(axis=1))
+            offset += tree.node_count
+        forest = {name: np.concatenate(values) for name, values in parts.items()}
+        forest["medians"] = np.nan_to_num(trees[0].statistics_)
+        forest["missing"] = np.array(
+            [] if trees[0].indicator_ is None else trees[0].indicator_.features_, dtype=int
+        )
+        forest["depth"] = np.array(max(estimator.tree_.max_depth for estimator in trees[1].estimators_))
+        return cls(stored, booster, forest)
 
     @staticmethod
     def _filled(x, medians, missing):
