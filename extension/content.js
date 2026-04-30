@@ -1,15 +1,15 @@
 (() => {
-  const { read, decide, pairingKey } = globalThis.FairplayPairing;
+  const { read, decide, pairingKey } = globalThis.OdlinPairing;
   const remembered = `self:${location.hostname.replace(/^www\./, '')}`;
   let memory = { self: null, armed: null };
   let previous = '';
   let sent = '';
   let timer = 0;
-  const watcher = Symbol('fairplay');
-  globalThis.fairplayWatcher = watcher;
+  const watcher = Symbol('odlin');
+  globalThis.odlinWatcher = watcher;
 
   function check() {
-    if (!chrome.runtime?.id || globalThis.fairplayWatcher !== watcher)
+    if (!chrome.runtime?.id || globalThis.odlinWatcher !== watcher)
       return clearInterval(timer);
     const next = decide(read(document, location.href), memory);
     if (next.self !== memory.self)

@@ -225,7 +225,7 @@ export function Bar({ here }: { here: 'account' | 'game' }) {
           <rect width="9" height="9" fill="var(--dim)" />
           <rect x="9" y="9" width="9" height="9" fill="var(--dim)" />
         </svg>
-        <b>Fairplay</b>
+        <b>Odlin</b>
       </span>
       <nav className="tabs">
         <Link href="/" aria-current={here === 'account' ? 'page' : undefined}>

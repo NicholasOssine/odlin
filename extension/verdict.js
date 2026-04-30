@@ -47,5 +47,5 @@
 
   const api = { WITHOUT_SCORE, tone, word, summarize };
   if (typeof module === 'object' && module.exports) module.exports = api;
-  else root.FairplayVerdict = api;
+  else root.OdlinVerdict = api;
 })(globalThis);

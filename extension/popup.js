@@ -1,6 +1,6 @@
 const API = 'http://127.0.0.1:8000/api';
 const $ = (id) => document.getElementById(id);
-const { tone, word, summarize } = FairplayVerdict;
+const { tone, word, summarize } = OdlinVerdict;
 const SITE = { 'chess.com': 'Chess.com', lichess: 'Lichess' };
 let generation = 0;
 let paired = null;
@@ -51,7 +51,7 @@ function render() {
   $('note').textContent = ready
     ? `${entry.games} rated ${entry.pool} games`
     : entry?.status === 'error'
-      ? entry.message || 'Start the local FoulPlay.ai service, then retry.'
+      ? entry.message || 'Start the local Odlin service, then retry.'
       : entry?.note || '';
   $('open').hidden = !ready;
   if (ready)

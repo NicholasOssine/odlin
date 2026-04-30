@@ -24,7 +24,7 @@ async function fetchJSON(path, options) {
   try {
     response = await fetch(API + path, options);
   } catch {
-    throw new Error('Start the local FoulPlay.ai service.');
+    throw new Error('Start the local Odlin service.');
   }
   const data = await response.json();
   if (!response.ok)
@@ -37,7 +37,7 @@ async function fetchJSON(path, options) {
 }
 
 function paint(tab, entry) {
-  const { tone, word } = FairplayVerdict;
+  const { tone, word } = OdlinVerdict;
   const ready = entry.status === 'ready';
   const text =
     entry.status === 'pending'
@@ -103,7 +103,7 @@ async function follow(tab, key, job) {
       key,
       job.status === 'pending'
         ? { job_id: job.job_id }
-        : FairplayVerdict.summarize(job),
+        : OdlinVerdict.summarize(job),
     );
   } catch (error) {
     settle(tab, key, { status: 'error', message: error.message });
@@ -154,7 +154,7 @@ async function resume(tab) {
 async function assess(tab, pairing) {
   const { auto = true } = await chrome.storage.local.get('auto');
   if (!auto) return;
-  const key = FairplayPairing.pairingKey(pairing);
+  const key = OdlinPairing.pairingKey(pairing);
   const current = await restore(tab);
   if (
     current?.key === key &&

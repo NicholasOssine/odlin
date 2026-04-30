@@ -106,5 +106,5 @@
 
   const api = { read, decide, pairingKey };
   if (typeof module === 'object' && module.exports) module.exports = api;
-  else root.FairplayPairing = api;
+  else root.OdlinPairing = api;
 })(globalThis);

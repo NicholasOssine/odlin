@@ -49,7 +49,7 @@ async def lifespan(app):
     app.state.executor.shutdown(wait=True, cancel_futures=True)
 
 
-app = FastAPI(title="FoulPlay.ai", version="0.2.0", lifespan=lifespan)
+app = FastAPI(title="Odlin", version="0.2.0", lifespan=lifespan)
 public_host = urlparse(os.environ.get("FAIRPLAY_PUBLIC_URL", "http://127.0.0.1:3000")).hostname
 allowed_hosts = ["127.0.0.1", "localhost", "testserver", *(public_host and [public_host] or [])]
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(dict.fromkeys(allowed_hosts)))
@@ -82,7 +82,7 @@ async def secure_requests(request: Request, call_next):
         extension = parsed.scheme == "chrome-extension"
         if not (same_origin or configured or local or extension):
             return JSONResponse(
-                {"detail": "This request did not come from the FoulPlay.ai website."}, status_code=403
+                {"detail": "This request did not come from the Odlin website."}, status_code=403
             )
     if int(request.headers.get("content-length", "0")) > 4096:
         return JSONResponse({"detail": "Request exceeds the local API budget."}, status_code=413)
