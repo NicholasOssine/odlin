@@ -231,9 +231,6 @@ export function Bar({ here }: { here: 'account' | 'game' }) {
         <Link href="/" aria-current={here === 'account' ? 'page' : undefined}>
           Account
         </Link>
-        <Link href="/game" aria-current={here === 'game' ? 'page' : undefined}>
-          Game
-        </Link>
       </nav>
       <Theme />
     </header>
