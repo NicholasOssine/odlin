@@ -3,7 +3,8 @@ from __future__ import annotations
 import re
 from urllib.parse import urlparse
 
-from .chesscom import PublicSource, SourceError
+from .chesscom import SourceError
+from .source import PublicSource
 
 BASE = "https://lichess.org"
 POOLS = {"blitz", "rapid"}
@@ -24,7 +25,7 @@ def normalize_username(value: str) -> str:
         match = re.fullmatch(r"/@/([a-zA-Z0-9_-]{2,30})/?", parsed.path)
         if not match:
             raise ValueError("Use a Lichess profile URL, for example https://lichess.org/@/name.")
-        value = match.group(1)
+        value = match[1]
     if not re.fullmatch(r"[a-zA-Z0-9_-]{2,30}", value):
         raise ValueError("Lichess usernames contain 2–30 letters, numbers, hyphens or underscores.")
     return value.lower()
@@ -46,11 +47,10 @@ def game_id(value: str) -> str:
 
 
 def clock_comment(centiseconds):
-    total = max(0, int(centiseconds))
-    hours, rest = divmod(total, 360_000)
+    hours, rest = divmod(max(0, int(centiseconds)), 360_000)
     minutes, rest = divmod(rest, 6_000)
     seconds, hundredths = divmod(rest, 100)
-    return "{ [%%clk %d:%02d:%02d.%02d] }" % (hours, minutes, seconds, hundredths)
+    return f"{{ [%clk {hours}:{minutes:02d}:{seconds:02d}.{hundredths:02d}] }}"
 
 
 def movetext(sans, clocks, result):
@@ -58,10 +58,20 @@ def movetext(sans, clocks, result):
     for index, san in enumerate(sans):
         if index % 2 == 0:
             parts.append(f"{index // 2 + 1}.")
-        parts.append(san)
-        parts.append(clock_comment(clocks[index]))
-    parts.append(result)
-    return " ".join(parts)
+        parts += [san, clock_comment(clocks[index])]
+    return " ".join([*parts, result])
+
+
+def read_sides(raw):
+    sides = {}
+    for colour in ("white", "black"):
+        side = (raw.get("players") or {}).get(colour) or {}
+        user = side.get("user") or {}
+        name = user.get("name") or user.get("id")
+        if not name or side.get("rating") is None or user.get("title") == "BOT":
+            return None
+        sides[colour] = {"username": name, "rating": int(side["rating"])}
+    return sides
 
 
 def as_common(raw, fallback_speed=None):
