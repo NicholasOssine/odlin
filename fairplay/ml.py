@@ -39,6 +39,9 @@ BAND_WIDTH = 400
 
 MIN_REFERENCE = 100
 REFERENCE_COVERAGE = 0.90
+MIXED_PERCENTILE = 75
+UNUSUAL_PERCENTILE = 98
+OPERATING_POINTS = {"0.02": UNUSUAL_PERCENTILE, "0.25": MIXED_PERCENTILE}
 CLOSED = "closed:fair_play_violations"
 OPEN = {"basic", "premium", "mod", "staff"}
 SMOOTH_KNOTS = np.round(np.arange(0.5, 100, 0.5), 1)
@@ -52,15 +55,22 @@ MODEL_JOBS = max(1, min(8, (os.cpu_count() or 2) - 1))
 
 def validated_rating_bands(metrics):
     supported = []
-    for key, values in (metrics or {}).items():
+    for key, values in metrics.items():
         lower = values.get("roc_auc_bootstrap_95", [0])[0]
-        if (
-            values.get("positive_proxies", 0) >= 4
-            and values.get("unmarked_controls", 0) >= 20
-            and lower > 0.5
-        ):
+        if values["positive_proxies"] >= 4 and values["unmarked_controls"] >= 20 and lower > 0.5:
             supported.append(int(key))
     return sorted(supported)
+
+
+def unscored(state, version=None, **extra):
+    return {
+        "score": None,
+        "state": state,
+        "model_version": version,
+        "reference_count": 0,
+        "contributions": [],
+        **extra,
+    }
 
 
 def band(rating):
@@ -133,6 +143,34 @@ def peer_percentile(value, reference):
     if value is None or not np.isfinite(value) or len(reference) < 20:
         return None
     return round(midrank(float(value), reference), 1)
+
+
+def wilson(values):
+    n, successes, z = len(values), int(np.sum(values)), 1.959963984540054
+    if not n:
+        return None
+    center = (successes + z * z / 2) / (n + z * z)
+    half = z * np.sqrt(successes * (n - successes) / n + z * z / 4) / (n + z * z)
+    return [float(max(0, center - half)), float(min(1, center + half))]
+
+
+def bootstrap_auc(y, scores, draws=200):
+    rng = np.random.default_rng(42)
+    samples = [rng.integers(0, len(y), len(y)) for _ in range(draws)]
+    values = [roc_auc_score(y[ix], scores[ix]) for ix in samples if len(set(y[ix])) == 2]
+    return np.quantile(values, [0.025, 0.975]).tolist()
+
+
+def operating_point(y, scores, threshold):
+    flagged = scores >= threshold
+    positives, controls = flagged[y == 1], flagged[y == 0]
+    return {
+        "threshold": threshold,
+        "recall": float(np.mean(positives)) if len(positives) else None,
+        "recall_wilson_95": wilson(positives),
+        "unmarked_flag_rate": float(np.mean(controls)) if len(controls) else None,
+        "unmarked_flag_rate_wilson_95": wilson(controls),
+    }
 
 
 def label(source_status):
@@ -247,54 +285,24 @@ def matrix(features):
     )
 
 
-def summary_metrics(y, margins, thresholds=None):
-    y, margins = np.array(y), np.array(margins)
-    result = {"accounts": len(y), "positive_proxies": int(y.sum()), "unmarked_controls": int((y == 0).sum())}
+def summary_metrics(y, scores):
+    y, scores = np.asarray(y, dtype=int), np.asarray(scores, dtype=float)
+    present = np.isfinite(scores)
+    missing = int(np.sum(~present))
+    y, scores = y[present], scores[present]
+    result = {
+        "accounts": len(y),
+        "positive_proxies": int(y.sum()),
+        "unmarked_controls": int((y == 0).sum()),
+        "unscored_accounts": missing,
+        "operating_points": {
+            rate: operating_point(y, scores, threshold) for rate, threshold in OPERATING_POINTS.items()
+        },
+    }
     if len(set(y)) == 2:
-        result.update(
-            pr_auc=float(average_precision_score(y, margins)), roc_auc=float(roc_auc_score(y, margins))
-        )
-        rng, samples = np.random.default_rng(42), []
-        for _ in range(200):
-            ix = rng.integers(0, len(y), len(y))
-            if len(set(y[ix])) == 2:
-                samples.append(roc_auc_score(y[ix], margins[ix]))
-        result["roc_auc_bootstrap_95"] = np.quantile(samples, [0.025, 0.975]).tolist()
-    if thresholds:
-        result["operating_points"] = {}
-        for target, threshold in thresholds.items():
-            flagged = margins > threshold
-            positives, controls = flagged[y == 1], flagged[y == 0]
-
-            def wilson(values):
-                if not len(values):
-                    return None
-                n, successes, z = len(values), int(np.sum(values)), 1.959963984540054
-                center = (successes + z * z / 2) / (n + z * z)
-                half = z * np.sqrt(successes * (n - successes) / n + z * z / 4) / (n + z * z)
-                return [float(max(0, center - half)), float(min(1, center + half))]
-
-            tp, fp = int(np.sum(positives)), int(np.sum(controls))
-            fn, tn = len(positives) - tp, len(controls) - fp
-            sensitivity = float(tp / len(positives)) if len(positives) else None
-            specificity = float(tn / len(controls)) if len(controls) else None
-            precision = float(tp / (tp + fp)) if tp + fp else None
-            npv = float(tn / (tn + fn)) if tn + fn else None
-            result["operating_points"][target] = {
-                "threshold": threshold,
-                "recall": sensitivity,
-                "sensitivity": sensitivity,
-                "recall_wilson_95": wilson(positives),
-                "specificity": specificity,
-                "specificity_wilson_95": wilson(~controls),
-                "precision": precision,
-                "negative_predictive_value": npv,
-                "balanced_accuracy": float((sensitivity + specificity) / 2)
-                if sensitivity is not None and specificity is not None
-                else None,
-                "unmarked_flag_rate": float(np.mean(controls)) if len(controls) else None,
-                "unmarked_flag_rate_wilson_95": wilson(controls),
-            }
+        result["pr_auc"] = float(average_precision_score(y, scores))
+        result["roc_auc"] = float(roc_auc_score(y, scores))
+        result["roc_auc_bootstrap_95"] = bootstrap_auc(y, scores)
     return result
 
 
