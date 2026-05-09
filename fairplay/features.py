@@ -12,6 +12,7 @@ import numpy as np
 FEATURE_VERSION = "quick-clock-v1"
 RESULTS = {"1-0", "0-1", "1/2-1/2"}
 POOLS = {"rapid", "blitz"}
+TIME_BINS = [0, 1, 2, 4, 8, 16, 32, 64, np.inf]
 CONTEXT = [
     "ply",
     "branching",
@@ -238,6 +239,29 @@ def parse_game(raw, username):
         "total_moves": total,
         "median_seconds": median([m["seconds"] for m in moves if m["eligible"]]),
     }
+
+
+def timing_shape(eligible):
+    times = np.array([m["seconds"] for m in eligible])
+    if not len(times):
+        return {}
+    counts, _ = np.histogram(times, bins=TIME_BINS)
+    probabilities = counts[counts > 0] / len(times)
+    logs = np.log1p(times)
+    spread = np.percentile(times, 75) - np.percentile(times, 25)
+    return {
+        "median_seconds": median(times),
+        "log_time_mad": median(abs(logs - np.median(logs))),
+        "time_iqr_ratio": finite(spread / max(1, np.median(times))),
+        "time_entropy": finite(-np.sum(probabilities * np.log2(probabilities))),
+        "band_5_8_share": mean((times >= 5) & (times <= 8)),
+        "time_branch_correlation": corr(logs, [m["branching"] for m in eligible]),
+    }
+
+
+def rhythm(eligible):
+    logs = np.log1p([m["seconds"] for m in eligible])
+    return corr(logs[:-1], logs[1:])
 
 
 def result_features(games):
