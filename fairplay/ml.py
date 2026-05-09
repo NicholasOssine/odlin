@@ -739,14 +739,16 @@ class Scorer:
         return result
 
 
+def model_directory(version, artifacts=ARTIFACTS):
+    directory = (artifacts / version).resolve()
+    if directory.parent != artifacts.resolve():
+        raise ValueError("Invalid model version")
+    return directory
+
+
 def active_scorer(pool, platform="chess.com", artifacts=ARTIFACTS):
     active = read_json(artifacts / f"active-{platform}-{pool}.json")
-    if not active:
-        return None
-    directory = (artifacts / active["version"]).resolve()
-    if directory.parent != artifacts.resolve():
-        raise ValueError("Invalid active artifact path")
-    return Scorer(directory)
+    return Scorer(model_directory(active["version"], artifacts)) if active else None
 
 
 def calibrated_scores(ratings, margins, references):
