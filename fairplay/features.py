@@ -13,6 +13,7 @@ FEATURE_VERSION = "quick-clock-v1"
 RESULTS = {"1-0", "0-1", "1/2-1/2"}
 POOLS = {"rapid", "blitz"}
 TIME_BINS = [0, 1, 2, 4, 8, 16, 32, 64, np.inf]
+LOOKBACK_DAYS = (90, 180, 365, 730, None)
 CONTEXT = [
     "ply",
     "branching",
@@ -518,6 +519,45 @@ def game_features(game):
         easy = median([m["seconds"] for m in moves if m[kind]])
         features[name] = None if free is None or easy is None else free - easy
     return features
+
+
+def measured_coverage(games):
+    moves = [m for g in games for m in g["moves"]]
+    total = sum(g["total_moves"] for g in games)
+    return {
+        "games": len(games),
+        "clock_games": sum(bool(g["moves"]) for g in games),
+        "eligible_clock_moves": sum(m["eligible"] for m in moves),
+        "clock_fraction": len(moves) / total if total else 0,
+    }
+
+
+def recent_games(candidates, username, cutoff, max_games):
+    newest_first = sorted(candidates, key=lambda g: g["end_time"], reverse=True)
+    seen, parsed, moves, position = set(), [], 0, 0
+    for horizon in LOOKBACK_DAYS:
+        start = 0 if horizon is None else cutoff - horizon * 86400
+        while (
+            position < len(newest_first)
+            and len(parsed) < max_games
+            and newest_first[position]["end_time"] >= start
+        ):
+            raw = newest_first[position]
+            position += 1
+            identity = raw.get("uuid") or raw.get("url")
+            if not identity or identity in seen or raw["end_time"] >= cutoff:
+                continue
+            seen.add(identity)
+            try:
+                game = parse_game(raw, username)
+            except (ValueError, TypeError, KeyError, OverflowError):
+                game = None
+            if game:
+                parsed.append(game)
+                moves += sum(m["eligible"] for m in game["moves"])
+        if len(parsed) >= max_games or (len(parsed) >= 15 and moves >= 200):
+            break
+    return parsed[::-1]
 
 
 def move_rows(game):
