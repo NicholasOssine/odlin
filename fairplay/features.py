@@ -3,7 +3,7 @@ from __future__ import annotations
 import io
 import math
 import re
-from datetime import datetime, timezone
+from datetime import UTC, datetime, timezone
 
 import chess
 import chess.pgn
@@ -11,6 +11,7 @@ import numpy as np
 
 FEATURE_VERSION = "quick-clock-v1"
 RESULTS = {"1-0", "0-1", "1/2-1/2"}
+POOLS = {"rapid", "blitz"}
 CONTEXT = [
     "ply",
     "branching",
@@ -199,128 +200,42 @@ def account_trajectory(games):
 
 
 def parse_game(raw, username):
-    if raw.get("rules") != "chess" or not raw.get("rated") or raw.get("time_class") not in {"rapid", "blitz"}:
+    if raw.get("rules") != "chess" or not raw.get("rated") or raw.get("time_class") not in POOLS:
         return None
-    import re
-
     control = re.fullmatch(r"(\d+)(?:\+(\d+))?", str(raw.get("time_control", "")))
     if not control or int(control[1]) <= 0:
         return None
     base, increment = int(control[1]), int(control[2] or 0)
-    pgn = raw.get("pgn", "")
-    if not isinstance(pgn, str) or len(pgn) > 200_000:
-        return None
-    declared_result = re.search(r'\[Result\s+"([^"]+)"\]', pgn)
-    if not declared_result or declared_result[1] not in {"1-0", "0-1", "1/2-1/2"}:
-        return None
-    game = chess.pgn.read_game(io.StringIO(pgn))
-    if (
-        not game
-        or game.errors
-        or game.headers.get("Result") not in {"1-0", "0-1", "1/2-1/2"}
-        or game.headers.get("SetUp") == "1"
-    ):
-        return None
-    if game.headers.get("WhiteTitle") == "BOT" or game.headers.get("BlackTitle") == "BOT":
+    game = read_pgn(raw.get("pgn", ""))
+    if not game or game.end().ply() > 1000:
         return None
     side = next(
         (s for s in ["white", "black"] if raw.get(s, {}).get("username", "").lower() == username), None
     )
     if side is None:
         return None
-    us, them = raw[side], raw["black" if side == "white" else "white"]
-    rating_key = "WhiteElo" if side == "white" else "BlackElo"
-    opponent_key = "BlackElo" if side == "white" else "WhiteElo"
+    white = side == "white"
     try:
-        rating, opponent_rating = int(game.headers[rating_key]), int(game.headers[opponent_key])
+        rating = int(game.headers["WhiteElo" if white else "BlackElo"])
+        opponent_rating = int(game.headers["BlackElo" if white else "WhiteElo"])
         ended = float(raw["end_time"])
     except (KeyError, TypeError, ValueError):
         return None
-    board = game.board()
-    color = side == "white"
-    previous = {True: None, False: None}
-    moves, display_moves, engine_positions, total, invalid = [], [], [], 0, 0
-    previous_capture_to = None
-    for ply, node in enumerate(game.mainline(), 1):
-        if ply > 1000:
-            return None
-        mover, move = board.turn, node.move
-        capture = board.is_capture(move)
-        clock = node.clock()
-        if mover == color:
-            total += 1
-            thinking = elapsed(previous[mover], clock, increment)
-            branches = board.legal_moves.count()
-            san = board.san(move)
-            fraction = min(2.0, previous[mover] / base) if previous[mover] is not None else None
-            material = sum(
-                len(board.pieces(piece, c)) * val
-                for piece, val in [(1, 1), (2, 3), (3, 3), (4, 5), (5, 9)]
-                for c in [True, False]
-            )
-            common = {
-                "ply": ply,
-                "san": san,
-                "seconds": thinking,
-                "branching": branches,
-                "capture": int(capture),
-                "check": int(board.is_check()),
-                "clock_before": previous[mover],
-                "clock_after": clock,
-                "clock_fraction": fraction,
-                "base": base,
-                "increment": increment,
-                "material": material,
-                "rating": rating,
-                "forced": branches == 1,
-                "recapture": capture and move.to_square == previous_capture_to,
-            }
-            display_moves.append(common)
-            if thinking is not None:
-                eligible = ply > 16 and branches > 1 and previous[mover] > max(10, base * 0.1)
-                moves.append(common | {"eligible": eligible})
-                if eligible:
-                    engine_positions.append(
-                        {
-                            "fen": board.fen(),
-                            "move": move.uci(),
-                            "ply": ply,
-                            "seconds": thinking,
-                            "branching": branches,
-                            "clock_fraction": fraction,
-                            "material": material,
-                            "rating": rating,
-                        }
-                    )
-            elif previous[mover] is not None:
-                invalid += 1
-        previous[mover] = clock
-        previous_capture_to = move.to_square if capture else None
-        board.push(move)
+    moves, total = timed_moves(game, white, base, increment)
     result = game.headers["Result"]
-    score = 0.5 if result == "1/2-1/2" else float((result == "1-0") == color)
-    expected = 1 / (1 + 10 ** (max(-1500, min(1500, opponent_rating - rating)) / 400))
-    if len(engine_positions) > 8:
-        engine_positions = [
-            engine_positions[i] for i in np.linspace(0, len(engine_positions) - 1, 8, dtype=int)
-        ]
     return {
         "id": raw.get("uuid") or raw.get("url"),
         "url": raw.get("url", ""),
         "ended_at": ended,
-        "date": datetime.fromtimestamp(ended, timezone.utc).isoformat(),
+        "date": datetime.fromtimestamp(ended, UTC).isoformat(),
         "rating": rating,
         "opponent_rating": opponent_rating,
-        "opponent": them["username"],
-        "score": score,
-        "expected_score": expected,
-        "time_class": raw["time_class"],
+        "opponent": raw["black" if white else "white"]["username"],
+        "score": 0.5 if result == "1/2-1/2" else float((result == "1-0") == white),
+        "expected_score": 1 / (1 + 10 ** (max(-1500, min(1500, opponent_rating - rating)) / 400)),
         "time_control": f"{base}+{increment}",
         "moves": moves,
-        "display_moves": display_moves,
-        "engine_positions": engine_positions,
         "total_moves": total,
-        "invalid_clocks": invalid,
         "median_seconds": median([m["seconds"] for m in moves if m["eligible"]]),
     }
 
