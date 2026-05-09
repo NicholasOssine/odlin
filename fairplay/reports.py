@@ -4,7 +4,8 @@ import time
 
 import numpy as np
 
-from .features import GROUPS, score_eligibility
+from .accountmodel import rating_gap
+from .features import GROUPS, TIME_BINS, score_eligibility
 from .ml import MIXED_PERCENTILE, UNUSUAL_PERCENTILE
 
 PHRASES = {
@@ -109,6 +110,7 @@ LABELS = {
     "sharp_and_flat_share": ("Evenly timed strong wins", "Evenly timed strong wins"),
 }
 MINIMUM_REASONS, MAXIMUM_REASONS = 3, 4
+NOTABLE_GAP = 300
 
 
 def choose_reasons(score, contributions):
@@ -147,6 +149,26 @@ def flag_reasons(score, contributions):
             }
         )
     return reasons
+
+
+def move_time_histogram(games):
+    seconds = [m["seconds"] for g in games for m in g["moves"] if m["eligible"]]
+    counts, _ = np.histogram(seconds, bins=TIME_BINS)
+    labels = [f"{a}–{b}s" for a, b in zip(TIME_BINS[:-2], TIME_BINS[1:-1])] + ["64s+"]
+    return [{"label": name, "count": int(count)} for name, count in zip(labels, counts)]
+
+
+def rating_gap_note(pools):
+    gap = rating_gap(pools)["slow_minus_fast"]
+    if gap is None or gap < NOTABLE_GAP:
+        return None
+    slow, fast = pools["rapid"], pools["blitz"]
+    return {
+        "rapid": slow["rating"],
+        "blitz": fast["rating"],
+        "rapid_games": slow["games"],
+        "blitz_games": fast["games"],
+    }
 
 
 def standout(values):
