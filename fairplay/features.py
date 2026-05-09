@@ -240,6 +240,23 @@ def parse_game(raw, username):
     }
 
 
+def result_features(games):
+    ratings = np.array([g["rating"] for g in games], dtype=float)
+    span = max(1, (games[-1]["ended_at"] - games[0]["ended_at"]) / 86400 + 1)
+    several = len(games) > 1
+    return {
+        "rating": float(ratings[-1]),
+        "rating_gain": float(ratings[-1] - ratings[0]),
+        "rating_slope": finite(np.polyfit(np.arange(len(games)), ratings, 1)[0]) if several else None,
+        "rating_volatility": finite(np.std(np.diff(ratings))) if several else None,
+        "result_residual": mean([g["score"] - g["expected_score"] for g in games]),
+        "win_rate": mean([g["score"] == 1 for g in games]),
+        "games_per_day": len(games) / span,
+        "active_day_fraction": len({int(g["ended_at"] // 86400) for g in games}) / span,
+        "opponent_repeat_share": 1 - len({g["opponent"].lower() for g in games}) / len(games),
+    }
+
+
 def snapshot(history, pool="rapid", cutoff=None, max_games=50):
     profile = history["profile"]
     username = profile["username"].lower()
