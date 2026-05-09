@@ -7,7 +7,7 @@ from .chesscom import SourceError
 from .source import PublicSource
 
 BASE = "https://lichess.org"
-POOLS = {"blitz", "rapid"}
+POOLS = ("blitz", "rapid")
 RESULTS = {"white": "1-0", "black": "0-1"}
 DRAWN = {"draw", "stalemate"}
 BULK_ACCOUNTS = 300
@@ -74,64 +74,54 @@ def read_sides(raw):
     return sides
 
 
-def as_common(raw, fallback_speed=None):
-    speed = raw.get("speed") or fallback_speed
-    if raw.get("variant") != "standard" or speed not in POOLS or raw.get("initialFen"):
+def as_common(raw):
+    if raw.get("variant") != "standard" or raw.get("speed") not in POOLS or raw.get("initialFen"):
         return None
     result = RESULTS.get(raw.get("winner")) or ("1/2-1/2" if raw.get("status") in DRAWN else None)
-    if not result:
-        return None
-    players = raw.get("players") or {}
-    sides, headers = {}, []
-    for colour in ("white", "black"):
-        side = players.get(colour) or {}
-        user = side.get("user") or {}
-        name, rating = user.get("name") or user.get("id"), side.get("rating")
-        if not name or rating is None or user.get("title") == "BOT":
-            return None
-        sides[colour] = {"username": name, "rating": rating}
-        headers.append(f'[{colour.capitalize()}Elo "{int(rating)}"]')
+    sides = read_sides(raw)
     clock = raw.get("clock") or {}
     initial, increment = clock.get("initial"), clock.get("increment")
-    if initial is None or increment is None:
+    identity, ended = raw.get("id"), raw.get("lastMoveAt") or raw.get("createdAt")
+    if not result or not sides or not identity or not ended or initial is None or increment is None:
         return None
-    identity = raw.get("id")
-    ended = raw.get("lastMoveAt") or raw.get("createdAt")
-    if not identity or not ended:
+    sans, clocks = (raw.get("moves") or "").split(), raw.get("clocks") or []
+    if len(sans) < 2 or len(clocks) < len(sans) or min(clocks[:2]) < initial * BERSERK_SHARE * 100:
         return None
-    sans = (raw.get("moves") or "").split()
-    clocks = raw.get("clocks") or []
-    if len(sans) < 2 or len(clocks) < len(sans):
-        return None
-    if any(clocks[index] < initial * BERSERK_SHARE * 100 for index in (0, 1)):
-        return None
-    headers = [f'[Site "{BASE}/{identity}"]', f'[Result "{result}"]', *headers]
+    url = f"{BASE}/{identity}"
+    headers = [f'[Site "{url}"]', f'[Result "{result}"]']
+    headers += [f'[{colour.capitalize()}Elo "{side["rating"]}"]' for colour, side in sides.items()]
     return {
         "uuid": identity,
-        "url": f"{BASE}/{identity}",
+        "url": url,
         "rated": bool(raw.get("rated")),
         "rules": "chess",
-        "time_class": speed,
+        "time_class": raw["speed"],
         "time_control": f"{int(initial)}+{int(increment)}",
         "end_time": float(ended) / 1000,
-        "white": sides["white"],
-        "black": sides["black"],
+        **sides,
         "pgn": "\n".join(headers) + "\n\n" + movetext(sans, clocks, result),
     }
 
 
+def account_status(raw):
+    if raw.get("tosViolation"):
+        return "closed:fair_play_violations"
+    return "closed" if raw.get("closed") else "basic"
+
+
 def as_profile(raw, fallback=""):
     name = raw.get("id") or raw.get("username") or fallback
+    perfs = raw.get("perfs") or {}
+    entries = {pool: perfs.get(pool) or {} for pool in POOLS}
     return {
         "username": raw.get("username") or name,
         "player_id": name,
         "joined": (raw.get("createdAt") or 0) / 1000 or None,
-        "status": "closed:fair_play_violations"
-        if raw.get("tosViolation")
-        else "closed"
-        if raw.get("closed")
-        else "basic",
+        "status": account_status(raw),
         "title": raw.get("title"),
+        "pools": {
+            pool: {"rating": e.get("rating"), "games": e.get("games") or 0} for pool, e in entries.items()
+        },
     }
 
 
