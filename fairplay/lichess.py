@@ -3,16 +3,14 @@ from __future__ import annotations
 import re
 from urllib.parse import urlparse
 
-from .chesscom import SourceError
 from .source import PublicSource
 
 BASE = "https://lichess.org"
 POOLS = ("blitz", "rapid")
 RESULTS = {"white": "1-0", "black": "0-1"}
 DRAWN = {"draw", "stalemate"}
-BULK_ACCOUNTS = 300
-EXPORT = {"max": "60", "rated": "true", "clocks": "true", "sort": "dateDesc"}
-BOTH_POOLS = "blitz,rapid"
+SPARE_GAMES = 40
+EXPORT = {"rated": "true", "clocks": "true", "sort": "dateDesc"}
 BERSERK_SHARE = 0.75
 
 
@@ -29,21 +27,6 @@ def normalize_username(value: str) -> str:
     if not re.fullmatch(r"[a-zA-Z0-9_-]{2,30}", value):
         raise ValueError("Lichess usernames contain 2–30 letters, numbers, hyphens or underscores.")
     return value.lower()
-
-
-def game_id(value: str) -> str:
-    value = value.strip()
-    if "://" in value:
-        parsed = urlparse(value)
-        if parsed.scheme != "https" or parsed.netloc.lower() not in {"lichess.org", "www.lichess.org"}:
-            raise ValueError("Use an HTTPS lichess.org game URL.")
-        match = re.match(r"/([a-zA-Z0-9]{8})(?:[a-zA-Z0-9]{4})?(?:/(?:white|black))?/?$", parsed.path)
-        if not match:
-            raise ValueError("Use a Lichess game URL, for example https://lichess.org/abcd1234.")
-        return match.group(1)
-    if not re.fullmatch(r"[a-zA-Z0-9]{8}([a-zA-Z0-9]{4})?", value):
-        raise ValueError("A Lichess game id is eight characters.")
-    return value[:8]
 
 
 def clock_comment(centiseconds):
@@ -129,70 +112,24 @@ class Lichess(PublicSource):
     base = BASE
     platform = "lichess"
 
-    def profile(self, username, refresh=False):
-        return as_profile(self.get(f"/api/user/{username}", refresh=refresh), username)
+    def profile(self, username):
+        return as_profile(self.get(f"/api/user/{username}"), username)
 
-    def statuses(self, usernames, refresh=False, ttl=6 * 3600):
+    def profiles(self, usernames, ttl=6 * 3600):
         found = {}
-        batch = sorted({normalize_username(name) for name in usernames})
-        for start in range(0, len(batch), BULK_ACCOUNTS):
-            chunk = batch[start : start + BULK_ACCOUNTS]
-            for raw in self.get("/api/users", body=",".join(chunk), ttl=ttl, refresh=refresh) or []:
-                name = (raw.get("id") or raw.get("username") or "").lower()
-                if not name:
-                    continue
-                perfs = raw.get("perfs") or {}
-                found[name] = dict(
-                    as_profile(raw, name),
-                    seen_at=(raw.get("seenAt") or 0) / 1000 or None,
-                    ratings={pool: (perfs.get(pool) or {}).get("rating") for pool in POOLS},
-                    pool_games={pool: (perfs.get(pool) or {}).get("games") or 0 for pool in POOLS},
-                )
+        for raw in self.get("/api/users", body=",".join(usernames), ttl=ttl) or []:
+            profile = as_profile(raw)
+            if profile["player_id"]:
+                found[profile["player_id"].lower()] = profile
         return found
 
-    def history(
-        self,
-        username: str,
-        months=3,
-        refresh=False,
-        target_pool=None,
-        target_games=50,
-        ttl=6 * 3600,
-        profile=None,
-    ):
+    def history(self, username, months=None, target_pool=None, target_games=50, ttl=6 * 3600, profile=None):
         username = normalize_username(username)
-        profile = profile or self.profile(username, refresh=refresh)
-        wanted = str(min(300, target_games + 10))
-        exported = []
-        for pool in [target_pool] if target_pool else sorted(POOLS):
-            exported += self.get(
-                f"/api/games/user/{username}",
-                params=dict(EXPORT, perfType=pool, max=wanted),
-                ttl=ttl,
-                refresh=refresh,
-                lines=True,
-            )
-        games = [common for common in (as_common(raw) for raw in exported) if common]
-        if target_pool:
-            games = [game for game in games if game["time_class"] == target_pool]
-        return {
-            "platform": self.platform,
-            "profile": profile,
-            "games": games,
-            "observations": self.observations.copy(),
-            "archives_requested": 1,
-        }
-
-    def game(self, identity: str, refresh=False):
-        raw = self.get(
-            f"/game/export/{game_id(identity)}",
-            params={"clocks": "true", "evals": "false"},
-            ttl=7 * 86400,
-            refresh=refresh,
-        )
-        common = as_common(raw)
-        if not common:
-            raise SourceError(
-                "Only rated standard blitz and rapid games with clocks can be analyzed.", "unsupported_game"
-            )
-        return common
+        profile = profile or self.profile(username)
+        games = []
+        for pool in [target_pool] if target_pool else POOLS:
+            params = dict(EXPORT, perfType=pool, max=str(min(300, target_games + SPARE_GAMES)))
+            exported = self.get(f"/api/games/user/{username}", params=params, ttl=ttl, lines=True)
+            common = [game for game in map(as_common, exported) if game]
+            games += [game for game in common if game["time_class"] == pool]
+        return {"platform": self.platform, "profile": profile, "games": games}
