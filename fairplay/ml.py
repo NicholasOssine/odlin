@@ -34,8 +34,12 @@ from .features import (
 )
 from .storage import ARTIFACTS, read_json, write_json
 
+BAND_WIDTH = 400
+
 MIN_REFERENCE = 100
 REFERENCE_COVERAGE = 0.90
+CLOSED = "closed:fair_play_violations"
+OPEN = {"basic", "premium", "mod", "staff"}
 SMOOTH_KNOTS = np.round(np.arange(0.5, 100, 0.5), 1)
 SMOOTH_LEVELS = np.concatenate([[0.0], SMOOTH_KNOTS, [100.0]])
 PERCENTILE_ESTIMATOR = "harrell_davis"
@@ -59,7 +63,7 @@ def validated_rating_bands(metrics):
 
 
 def band(rating):
-    return int(float(rating) // 400) * 400
+    return int(float(rating) // BAND_WIDTH) * BAND_WIDTH
 
 
 def band_population(rows):
@@ -132,12 +136,8 @@ def reference_spread(margin, reference, bins=22):
     }
 
 
-def label(snap):
-    if snap.get("source_status") == "closed:fair_play_violations":
-        return 1
-    if snap.get("source_status") in {"basic", "premium", "mod", "staff"}:
-        return 0
-    return None
+def label(source_status):
+    return 1 if source_status == CLOSED else 0 if source_status in OPEN else None
 
 
 def moves_for(snaps):
