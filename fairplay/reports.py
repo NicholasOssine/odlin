@@ -5,6 +5,7 @@ import time
 import numpy as np
 
 from .features import GROUPS, score_eligibility
+from .ml import MIXED_PERCENTILE, UNUSUAL_PERCENTILE
 
 PHRASES = {
     "account_age_log": "New account",
@@ -80,37 +81,72 @@ SIGNALS = [
     ("residual", "Off the expected pace"),
 ]
 
+LABELS = {
+    "account_age_log": ("New account", "Account age"),
+    "rating_gain": ("Fast rating climb", "Rating change"),
+    "rating_slope": ("Steep rating trend", "Rating trend"),
+    "rating_volatility": ("Unstable rating", "Rating swings"),
+    "rating_reversal_rate": ("Rating-direction reversals", "Rating-direction reversals"),
+    "positive_interval_share": ("Rating intervals with gains", "Rating intervals with gains"),
+    "plateau_interval_share": ("Flat rating intervals", "Flat rating intervals"),
+    "result_residual": ("Results beat expectation", "Results against expectation"),
+    "win_rate": ("High win rate", "Win rate"),
+    "active_day_fraction": ("Plays most days", "Days active"),
+    "opponent_repeat_share": ("Repeated opponents", "Repeat opponents"),
+    "median_seconds": ("Typical move time", "Typical move time"),
+    "time_iqr_ratio": ("Narrow move-time spread", "Move-time spread"),
+    "log_time_mad": ("Even move times", "Move-time variation"),
+    "band_5_8_share": ("Move times cluster in one window", "Moves in the 5–8 second window"),
+    "near_zero_share": ("Many instant moves", "Instant moves"),
+    "scramble_share": ("Low-clock scrambles", "Low-clock scrambles"),
+    "forced_median": ("Slow on forced moves", "Time on forced moves"),
+    "recapture_median": ("Slow on recaptures", "Time on recaptures"),
+    "performance_gap": ("Performing far above rating", "Performance against rating"),
+    "slow_minus_fast": ("Much stronger at slower chess", "Rapid against blitz rating"),
+    "metronome_share": ("Same few seconds on most moves", "Moves in one narrow time band"),
+    "flat_stretch_share": ("Long runs of evenly timed moves", "Runs of evenly timed moves"),
+    "flat_game_share": ("Evenly timed games", "Evenly timed games"),
+    "sharp_and_flat_share": ("Evenly timed strong wins", "Evenly timed strong wins"),
+}
+MINIMUM_REASONS, MAXIMUM_REASONS = 3, 4
 
-def flag_reasons(scoring, limit=4):
-    values = [c for c in scoring.get("contributions", []) if c.get("feature") != "games_per_day"]
-    raised = sorted(
-        (c for c in values if c["contribution"] > 0), key=lambda c: c["contribution"], reverse=True
-    )
-    lowered = sorted((c for c in values if c["contribution"] < 0), key=lambda c: c["contribution"])
-    score = scoring.get("score")
-    if score is None:
-        chosen = raised[:limit]
-    elif score < 75:
-        chosen = lowered[:limit]
-    elif score < 95:
-        chosen = raised[:2] + lowered[:2]
-    else:
-        chosen = raised[:limit]
 
-    def phrase(c):
-        fallback = PHRASES.get(c["feature"], c["feature"].replace("_", " "))
-        return fallback if c["contribution"] > 0 else NEUTRAL.get(c["feature"], fallback)
-
-    return [
-        {
-            "feature": c["feature"],
-            "label": phrase(c),
-            "value": c.get("value"),
-            "direction": "raises" if c["contribution"] > 0 else "lowers",
-            "group": GROUPS[c["feature"]],
-        }
-        for c in chosen
+def choose_reasons(score, contributions):
+    shown = [
+        c
+        for c in contributions
+        if c["feature"] in LABELS and c["value"] is not None and c["peer_percentile"] is not None
     ]
+    raised = sorted((c for c in shown if c["contribution"] > 0), key=lambda c: -c["contribution"])
+    lowered = sorted((c for c in shown if c["contribution"] < 0), key=lambda c: c["contribution"])
+    if score is None or score >= UNUSUAL_PERCENTILE:
+        chosen = raised[:MAXIMUM_REASONS]
+    elif score < MIXED_PERCENTILE:
+        chosen = lowered[:MAXIMUM_REASONS]
+    else:
+        chosen = raised[:2] + lowered[:2]
+    others = sorted((c for c in shown if c not in chosen), key=lambda c: -abs(c["contribution"]))
+    chosen += others[: max(0, MINIMUM_REASONS - len(chosen))]
+    age = next((c for c in shown if c["feature"] == "account_age_log"), None)
+    if age and age not in chosen:
+        chosen = chosen[: MAXIMUM_REASONS - 1] + [age]
+    return chosen
+
+
+def flag_reasons(score, contributions):
+    reasons = []
+    for c in choose_reasons(score, contributions):
+        raises = c["contribution"] > 0
+        reasons.append(
+            {
+                "feature": c["feature"],
+                "label": LABELS[c["feature"]][0 if raises else 1],
+                "value": c["value"],
+                "direction": "raises" if raises else "lowers",
+                "peer_percentile": c["peer_percentile"],
+            }
+        )
+    return reasons
 
 
 def standout(values):
