@@ -298,6 +298,27 @@ def trajectory_features(games):
     }
 
 
+def account_features(games, age):
+    features = {"account_age_log": age}
+    if not games:
+        return features
+    moves = [m for g in games for m in g["moves"]]
+    features.update(result_features(games), **trajectory_features(games))
+    features.update(timing_shape([m for m in moves if m["eligible"]]))
+    if moves:
+        features.update(
+            near_zero_share=mean([m["seconds"] <= 1 for m in moves]),
+            scramble_share=mean([m["clock_fraction"] <= 0.1 for m in moves]),
+            forced_median=median([m["seconds"] for m in moves if m["forced"]]),
+            recapture_median=median([m["seconds"] for m in moves if m["recapture"]]),
+        )
+    rhythms = [rhythm([m for m in g["moves"] if m["eligible"]]) for g in games]
+    features["time_autocorrelation"] = mean([value for value in rhythms if value is not None])
+    medians = [g["median_seconds"] for g in games if g["median_seconds"] is not None]
+    features["game_median_spread"] = finite(np.std(medians)) if medians else None
+    return features
+
+
 def snapshot(history, pool="rapid", cutoff=None, max_games=50):
     profile = history["profile"]
     username = profile["username"].lower()
@@ -480,44 +501,22 @@ def obvious(move):
 
 
 def game_features(game):
-    features = {name: None for name in GAME_BASE}
     moves = game["moves"]
     eligible = [m for m in moves if m["eligible"]]
     if not moves:
-        return features
-    times = np.array([m["seconds"] for m in eligible])
-    if len(times):
-        counts, _ = np.histogram(times, bins=[0, 1, 2, 4, 8, 16, 32, 64, np.inf])
-        probabilities = counts[counts > 0] / len(times)
-        logs = np.log1p(times)
-        features.update(
-            median_seconds=median(times),
-            log_time_mad=median(abs(logs - np.median(logs))),
-            time_iqr_ratio=finite(
-                (np.percentile(times, 75) - np.percentile(times, 25)) / max(1, np.median(times))
-            ),
-            time_entropy=finite(-np.sum(probabilities * np.log2(probabilities))),
-            band_5_8_share=mean((times >= 5) & (times <= 8)),
-            time_branch_correlation=corr(logs, [m["branching"] for m in eligible]),
-            time_autocorrelation=corr(logs[:-1], logs[1:]),
-        )
+        return {}
+    features = timing_shape(eligible)
+    if eligible:
+        features["time_autocorrelation"] = rhythm(eligible)
+        times = [m["seconds"] for m in eligible]
         half = len(times) // 2
         if half >= 3:
-            first, second = median(times[:half]), median(times[half:])
-            features["pace_drift"] = finite(second / max(0.5, first))
-    features.update(
-        near_zero_share=mean([m["seconds"] <= 1 for m in moves]),
-        scramble_share=mean([m.get("clock_fraction", 1) <= 0.1 for m in moves]),
-    )
-    free = [m["seconds"] for m in eligible if not obvious(m)]
-    for name, subset in [
-        ("forced_gap", [m for m in moves if m.get("forced")]),
-        ("recapture_gap", [m for m in moves if m.get("recapture")]),
-        ("obvious_gap", [m for m in moves if obvious(m)]),
-    ]:
-        pair = (median(free), median([m["seconds"] for m in subset]))
-        features[name] = finite(pair[0] - pair[1]) if None not in pair else None
-    features["result_residual"] = finite(game["score"] - game["expected_score"]) if "score" in game else None
+            features["pace_drift"] = finite(median(times[half:]) / max(0.5, median(times[:half])))
+    features["near_zero_share"] = mean([m["seconds"] <= 1 for m in moves])
+    free = median([m["seconds"] for m in eligible if not m["forced"]])
+    for name, kind in [("forced_gap", "forced"), ("recapture_gap", "recapture")]:
+        easy = median([m["seconds"] for m in moves if m[kind]])
+        features[name] = None if free is None or easy is None else free - easy
     return features
 
 
