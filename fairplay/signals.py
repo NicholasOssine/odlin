@@ -49,12 +49,12 @@ TEMPO = (
 )
 
 
-def _mean(values):
+def average(values):
     values = [v for v in values if v is not None and np.isfinite(v)]
     return float(np.mean(values)) if values else None
 
 
-def _std(values):
+def deviation(values):
     values = [v for v in values if v is not None and np.isfinite(v)]
     return float(np.std(values)) if len(values) > 1 else None
 
@@ -83,21 +83,21 @@ def form_signals(games):
         performance_gap=performance_rating(games) - float(np.mean([g["rating"] for g in games])),
         best_window_residual=float(np.convolve(residual, np.ones(window) / window, "valid").max()),
         residual_spread=float(np.std(residual)),
-        stronger_residual=_mean(
+        stronger_residual=average(
             [g["score"] - g["expected_score"] for g in games if g["opponent_rating"] >= g["rating"] + 25]
         ),
         upset_share=sum(g["opponent_rating"] >= g["rating"] + 100 for g in wins) / len(games),
         draw_rate=sum(g["score"] == 0.5 for g in games) / len(games),
         loss_rate=len(losses) / len(games),
-        quick_loss_share=_mean([g["total_moves"] <= 15 for g in losses]),
-        quick_win_share=_mean([g["total_moves"] <= 15 for g in wins]),
-        win_length_gap=_mean([g["total_moves"] for g in wins]) - _mean([g["total_moves"] for g in losses])
+        quick_loss_share=average([g["total_moves"] <= 15 for g in losses]),
+        quick_win_share=average([g["total_moves"] <= 15 for g in wins]),
+        win_length_gap=average([g["total_moves"] for g in wins]) - average([g["total_moves"] for g in losses])
         if wins and losses
         else None,
         game_length=float(np.median([g["total_moves"] for g in games])),
         residual_run=best,
         peak_day_games=max(days.values()),
-        increment_share=_mean([not g["time_control"].endswith("+0") for g in games]),
+        increment_share=average([not g["time_control"].endswith("+0") for g in games]),
         opponent_gap=float(np.mean([g["opponent_rating"] - g["rating"] for g in games])),
     )
     return result
@@ -110,7 +110,7 @@ def tempo_signals(games):
     shapes = [game_features(g) for g in games]
     for name in TIMING_SHAPES:
         values = [shape.get(name) for shape in shapes]
-        result[f"{name}_mean"], result[f"{name}_spread"] = _mean(values), _std(values)
+        result[f"{name}_mean"], result[f"{name}_spread"] = average(values), deviation(values)
     eligible = [m for g in games for m in g["moves"] if m["eligible"]]
     moves = [m for g in games for m in g["moves"]]
     by_result = {
@@ -123,7 +123,7 @@ def tempo_signals(games):
             - np.median(np.log1p([m["seconds"] for m in by_result[0]]))
         )
     complexity = {
-        score: _mean(
+        score: average(
             [shape.get("time_branch_correlation") for g, shape in zip(games, shapes) if g["score"] == score]
         )
         for score in (0, 1)
@@ -145,26 +145,6 @@ def tempo_signals(games):
             np.mean([(m["clock_fraction"] if m["clock_fraction"] is not None else 1) <= 0.2 for m in moves])
         )
     return result
-
-
-def game_vectors(games):
-    rows, previous = [], None
-    for g in games:
-        shape = game_features(g)
-        pause = None if previous is None else math.log1p(max(0, g["ended_at"] - previous) / 3600)
-        previous = g["ended_at"]
-        rows.append(
-            [
-                g["score"],
-                g["score"] - g["expected_score"],
-                (g["opponent_rating"] - g["rating"]) / 400,
-                g["rating"] / 1000,
-                math.log1p(g["total_moves"]),
-                pause,
-            ]
-            + [shape.get(name) for name in TIMING_SHAPES]
-        )
-    return np.array([[np.nan if v is None else v for v in row] for row in rows], dtype=np.float32)
 
 
 DETECTORS = [
