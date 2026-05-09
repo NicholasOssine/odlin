@@ -10,6 +10,7 @@ from pathlib import Path
 
 import lightgbm as lgb
 import numpy as np
+from scipy.stats import beta
 from scipy.stats import beta as beta_distribution
 from sklearn.impute import SimpleImputer
 from sklearn.linear_model import LogisticRegression
@@ -93,13 +94,10 @@ def harrell_davis_curve(reference):
     return np.concatenate([[values[0]], values @ np.diff(edges, axis=0), [values[-1]]])
 
 
-def percentile(margin, reference, estimator="midrank"):
-    reference = np.asarray(reference)
-    if not len(reference):
-        raise ValueError("A nonempty independent reference cohort is required")
-    if estimator == "harrell_davis" and len(reference) > 2:
-        return float(np.interp(margin, harrell_davis_curve(tuple(map(float, reference))), SMOOTH_LEVELS))
-    return float(100 * (np.sum(reference < margin) + 0.5 * np.sum(reference == margin)) / len(reference))
+def percentile(margin, reference):
+    if len(reference) > 2 and min(reference) != max(reference):
+        return float(np.interp(margin, reference_curve(tuple(map(float, reference))), SMOOTH_LEVELS))
+    return midrank(margin, reference)
 
 
 def reference_threshold(reference, tail, estimator=PERCENTILE_ESTIMATOR):
@@ -138,6 +136,20 @@ def reference_spread(margin, reference, bins=22):
 
 def label(source_status):
     return 1 if source_status == CLOSED else 0 if source_status in OPEN else None
+
+
+@lru_cache(maxsize=256)
+def reference_curve(reference):
+    values = np.sort(np.asarray(reference, dtype=float))
+    n = len(values)
+    probabilities = SMOOTH_KNOTS / 100
+    edges = beta.cdf(np.arange(n + 1)[:, None] / n, (n + 1) * probabilities, (n + 1) * (1 - probabilities))
+    return np.concatenate([[values[0]], values @ np.diff(edges, axis=0), [values[-1]]])
+
+
+def midrank(value, reference):
+    reference = np.asarray(reference, dtype=float)
+    return float(100 * (np.sum(reference < value) + 0.5 * np.sum(reference == value)) / len(reference))
 
 
 def moves_for(snaps):
