@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 import math
+import re
 from datetime import datetime, timezone
 
 import chess
@@ -9,6 +10,7 @@ import chess.pgn
 import numpy as np
 
 FEATURE_VERSION = "quick-clock-v1"
+RESULTS = {"1-0", "0-1", "1/2-1/2"}
 CONTEXT = [
     "ply",
     "branching",
@@ -86,6 +88,56 @@ def elapsed(previous, current, increment, tolerance=1.0):
     if value < -tolerance or value > previous + increment + tolerance:
         return None
     return max(0.0, value)
+
+
+def read_pgn(pgn):
+    if not isinstance(pgn, str) or len(pgn) > 200_000:
+        return None
+    declared = re.search(r'\[Result\s+"([^"]+)"\]', pgn)
+    if not declared or declared[1] not in RESULTS:
+        return None
+    game = chess.pgn.read_game(io.StringIO(pgn))
+    if (
+        not game
+        or game.errors
+        or game.headers.get("Result") not in RESULTS
+        or game.headers.get("SetUp") == "1"
+    ):
+        return None
+    if "BOT" in {game.headers.get("WhiteTitle"), game.headers.get("BlackTitle")}:
+        return None
+    return game
+
+
+def timed_moves(game, color, base, increment):
+    board = game.board()
+    previous = {True: None, False: None}
+    captured_on = None
+    moves, total = [], 0
+    for ply, node in enumerate(game.mainline(), 1):
+        mover, move = board.turn, node.move
+        capture = board.is_capture(move)
+        clock = node.clock()
+        if mover == color:
+            total += 1
+            seconds = elapsed(previous[mover], clock, increment)
+            if seconds is not None:
+                branching = board.legal_moves.count()
+                moves.append(
+                    {
+                        "ply": ply,
+                        "seconds": seconds,
+                        "branching": branching,
+                        "clock_fraction": min(2.0, previous[mover] / base),
+                        "forced": branching == 1,
+                        "recapture": capture and move.to_square == captured_on,
+                        "eligible": ply > 16 and branching > 1 and previous[mover] > max(10, base * 0.1),
+                    }
+                )
+        previous[mover] = clock
+        captured_on = move.to_square if capture else None
+        board.push(move)
+    return moves, total
 
 
 TRAJECTORY_FEATURES = [
