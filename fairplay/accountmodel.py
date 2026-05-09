@@ -11,11 +11,9 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import QuantileTransformer
 
-from .features import GROUPS
 from .signals import FORM, PATTERNS, TEMPO, form_signals, pattern_signals, tempo_signals
 from .storage import read_json, write_json
 
-CLASSIFIER = "pattern_blend"
 ACCOUNT = [
     "account_age_log",
     "rating_gain",
@@ -48,10 +46,6 @@ TIMING = [
 GAP = ["slow_minus_fast", "slow_minus_fast_weighted"]
 INPUTS = ACCOUNT + TIMING + FORM + TEMPO + PATTERNS + GAP
 MIN_POOL_GAMES = 20
-for _name in FORM + GAP:
-    GROUPS.setdefault(_name, "Account & results")
-for _name in TEMPO + PATTERNS:
-    GROUPS.setdefault(_name, "Move timing")
 
 
 def rating_gap(pools):
