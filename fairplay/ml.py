@@ -75,12 +75,12 @@ def band_population(rows):
     return {value: count / total for value, count in counts.items()} if total else {}
 
 
-def reference_coverage(rows, reference_counts, minimum=MIN_REFERENCE):
-    return sum(
-        share
-        for value, share in band_population(rows).items()
-        if reference_counts.get(str(value), 0) >= minimum
+def reference_coverage(ratings, reference_counts):
+    counts = Counter(band(rating) for rating in ratings)
+    covered = sum(
+        count for value, count in counts.items() if reference_counts.get(str(value), 0) >= MIN_REFERENCE
     )
+    return covered / sum(counts.values()) if counts else 0
 
 
 @lru_cache(maxsize=256)
@@ -120,18 +120,19 @@ def percentile_interval(margin, reference):
 
 
 def reference_spread(margin, reference, bins=22):
-    values = np.asarray(reference, dtype=float)
-    counts, edges = np.histogram(values, bins=bins)
-    mean, deviation = float(values.mean()), float(values.std())
+    counts, edges = np.histogram(np.asarray(reference, dtype=float), bins=bins)
     return {
         "counts": counts.tolist(),
         "min": float(edges[0]),
         "max": float(edges[-1]),
-        "mean": mean,
-        "std": deviation,
         "margin": float(margin),
-        "z": float((margin - mean) / deviation) if deviation > 1e-9 else None,
     }
+
+
+def peer_percentile(value, reference):
+    if value is None or not np.isfinite(value) or len(reference) < 20:
+        return None
+    return round(midrank(float(value), reference), 1)
 
 
 def label(source_status):
@@ -740,9 +741,9 @@ def active_scorer(pool, platform="chess.com", artifacts=ARTIFACTS):
     return Scorer(directory)
 
 
-def calibrated_scores(rows, margins, references, estimator=PERCENTILE_ESTIMATOR, minimum=1):
+def calibrated_scores(ratings, margins, references):
     scores = []
-    for row, margin in zip(rows, margins):
-        peers = references.get(str(band(row["features"]["rating"])), [])
-        scores.append(round(percentile(margin, peers, estimator), 1) if len(peers) >= minimum else np.nan)
-    return np.asarray(scores)
+    for rating, margin in zip(ratings, margins):
+        peers = references.get(str(band(rating)), [])
+        scores.append(round(percentile(margin, peers), 1) if len(peers) >= MIN_REFERENCE else np.nan)
+    return np.asarray(scores, dtype=float)
