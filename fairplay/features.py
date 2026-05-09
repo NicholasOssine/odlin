@@ -257,6 +257,23 @@ def result_features(games):
     }
 
 
+def trajectory_features(games):
+    ratings = np.array([g["rating"] for g in games], dtype=float)
+    chunks = [chunk for chunk in np.array_split(ratings, min(5, len(ratings))) if len(chunk) >= 2]
+    gains = [float(chunk[-1] - chunk[0]) for chunk in chunks]
+    directions = [int(np.sign(change)) for change in np.diff(ratings) if abs(change) >= 3]
+    reversals = sum(left != right for left, right in zip(directions, directions[1:]))
+    span = max(1, (games[-1]["ended_at"] - games[0]["ended_at"]) / 86400 + 1)
+    wins = sum(g["score"] == 1 for g in games)
+    losses = sum(g["score"] == 0 for g in games)
+    return {
+        "positive_interval_share": mean([gain > 0 for gain in gains]),
+        "rating_reversal_rate": reversals / (len(directions) - 1) if len(directions) > 1 else None,
+        "plateau_interval_share": mean([abs(gain) <= 10 for gain in gains]),
+        "balanced_volume": len(games) / span * min(wins, losses) / max(1, wins + losses),
+    }
+
+
 def snapshot(history, pool="rapid", cutoff=None, max_games=50):
     profile = history["profile"]
     username = profile["username"].lower()
