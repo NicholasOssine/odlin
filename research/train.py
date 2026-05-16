@@ -1,18 +1,23 @@
 from __future__ import annotations
 
+import time
 from collections import defaultdict
 from concurrent.futures import ProcessPoolExecutor
 
 import numpy as np
 
-from fairplay.accountmodel import INPUTS, feature_row
-from fairplay.features import score_eligibility, with_games
+from fairplay.accountmodel import INPUTS, feature_row, fit_blend, table
+from fairplay.features import FEATURE_VERSION, score_eligibility, with_games
 from fairplay.ml import (
     REFERENCE_COVERAGE,
     band,
+    calibrated_scores,
     label,
+    reference_coverage,
+    summary_metrics,
+    validated_rating_bands,
 )
-from fairplay.storage import read_json
+from fairplay.storage import read_json, write_json
 
 MINIMUM_VALIDATED_BANDS = 4
 
@@ -93,3 +98,45 @@ def release_checks(test, titled, bands, coverage):
         "reference_covers_90pct_of_accounts": coverage >= REFERENCE_COVERAGE,
         "enough_validated_rating_bands": len(bands) >= MINIMUM_VALIDATED_BANDS,
     }
+
+
+def train(rows, platform, pool, output):
+    roles = {"train": [], "reference": [], "test": [], "titled": []}
+    for row in rows:
+        roles["train" if row["role"] == "validation" else row["role"]].append(row)
+    inputs = {role: table([row["features"] for row in group]) for role, group in roles.items()}
+    model = fit_blend(inputs["train"], labels(roles["train"]))
+    references = group_by_band(roles["reference"], model.margin(inputs["reference"]).tolist())
+
+    def evaluate(group):
+        scores = calibrated_scores(ratings(roles[group]), model.margin(inputs[group]), references)
+        return labels(roles[group]), scores
+
+    y, scores = evaluate("test")
+    test, titled = summary_metrics(y, scores), summary_metrics(*evaluate("titled"))
+    by_band = {
+        key: summary_metrics(y[indexes], scores[indexes])
+        for key, indexes in group_by_band(roles["test"], range(len(y))).items()
+    }
+    bands = validated_rating_bands(by_band)
+    counts = {key: len(values) for key, values in references.items()}
+    checks = release_checks(test, titled, bands, reference_coverage(ratings(rows), counts))
+    model.save(output)
+    card = {
+        "version": output.name,
+        "platform": platform,
+        "pool": pool,
+        "created_at": time.time(),
+        "feature_version": FEATURE_VERSION,
+        "feature_names": INPUTS,
+        "reference": references,
+        "feature_reference": peer_features(roles["reference"]),
+        "training_accounts": [row["account_id"] for row in rows],
+        "test": test,
+        "test_by_rating_band": by_band,
+        "validated_rating_bands": bands,
+        "titled_stress_test": titled,
+        "promotion": {"eligible": all(checks.values()), "checks": checks},
+    }
+    write_json(output / "model-card.json", card)
+    return card
