@@ -9,61 +9,11 @@ import chess
 import chess.pgn
 import numpy as np
 
-FEATURE_VERSION = "quick-clock-v1"
+FEATURE_VERSION = "engine-sequence-v3"
 RESULTS = {"1-0", "0-1", "1/2-1/2"}
 POOLS = {"rapid", "blitz"}
 TIME_BINS = [0, 1, 2, 4, 8, 16, 32, 64, np.inf]
 LOOKBACK_DAYS = (90, 180, 365, 730, None)
-CONTEXT = [
-    "ply",
-    "branching",
-    "capture",
-    "check",
-    "clock_fraction",
-    "base",
-    "increment",
-    "material",
-    "rating",
-]
-BASE_FEATURES = [
-    "account_age_log",
-    "rating",
-    "rating_gain",
-    "rating_slope",
-    "rating_volatility",
-    "result_residual",
-    "win_rate",
-    "longest_win_streak",
-    "games_per_day",
-    "active_day_fraction",
-    "opponent_repeat_share",
-    "median_seconds",
-    "time_iqr_ratio",
-    "log_time_mad",
-    "time_entropy",
-    "band_5_8_share",
-    "near_zero_share",
-    "scramble_share",
-    "forced_median",
-    "recapture_median",
-    "time_branch_correlation",
-    "time_autocorrelation",
-    "game_median_spread",
-]
-RESIDUAL_FEATURES = [
-    "residual_mean",
-    "residual_abs_mean",
-    "residual_std",
-    "residual_q10",
-    "residual_q90",
-    "residual_tail_share",
-    "residual_game_spread",
-    "residual_top3_games",
-]
-FEATURES = BASE_FEATURES + RESIDUAL_FEATURES
-GROUPS = {
-    name: ("Account & results" if i < 11 else "Move timing") for i, name in enumerate(BASE_FEATURES)
-} | {name: "Context-adjusted timing" for name in RESIDUAL_FEATURES}
 
 
 def finite(value):
@@ -141,64 +91,6 @@ def timed_moves(game, color, base, increment):
         captured_on = move.to_square if capture else None
         board.push(move)
     return moves, total
-
-
-TRAJECTORY_FEATURES = [
-    "longest_loss_streak",
-    "positive_interval_share",
-    "rating_reversal_rate",
-    "plateau_interval_share",
-    "balanced_volume",
-]
-ENGINE_FEATURES = [
-    "engine_top1_share",
-    "engine_top3_share",
-    "engine_mean_cp_loss",
-    "engine_median_cp_loss",
-    "engine_clean_share",
-    "engine_only_move_match",
-    "engine_quality_time_correlation",
-    "engine_quality_branch_correlation",
-    "engine_top1_streak",
-    "engine_quality_difficulty_area",
-    "engine_quality_time_area",
-    "engine_top3_game_clean_share",
-    "engine_low_loss_game_share",
-    "engine_game_quality_spread",
-]
-TRAJECTORY_CANDIDATES = TRAJECTORY_FEATURES
-
-
-def account_trajectory(games):
-    result = {name: None for name in TRAJECTORY_CANDIDATES}
-    if not games:
-        return result
-    longest_loss = loss_run = 0
-    wins = losses = 0
-    for game in games:
-        if game["score"] == 0:
-            loss_run += 1
-            losses += 1
-        else:
-            loss_run = 0
-        wins += game["score"] == 1
-        longest_loss = max(longest_loss, loss_run)
-    ratings = np.array([game["rating"] for game in games], dtype=float)
-    intervals = [chunk for chunk in np.array_split(ratings, min(5, len(ratings))) if len(chunk) >= 2]
-    gains = [float(chunk[-1] - chunk[0]) for chunk in intervals]
-    changes = np.diff(ratings)
-    meaningful = [int(np.sign(change)) for change in changes if abs(change) >= 3]
-    reversals = sum(left != right for left, right in zip(meaningful, meaningful[1:]))
-    day_span = max(1, (games[-1]["ended_at"] - games[0]["ended_at"]) / 86400 + 1)
-    games_per_day = len(games) / day_span
-    result.update(
-        longest_loss_streak=longest_loss,
-        positive_interval_share=mean([gain > 0 for gain in gains]),
-        rating_reversal_rate=reversals / (len(meaningful) - 1) if len(meaningful) > 1 else None,
-        plateau_interval_share=mean([abs(gain) <= 10 for gain in gains]),
-        balanced_volume=games_per_day * min(wins, losses) / max(1, wins + losses),
-    )
-    return result
 
 
 def parse_game(raw, username):
@@ -320,97 +212,6 @@ def account_features(games, age):
     return features
 
 
-def snapshot(history, pool="rapid", cutoff=None, max_games=50):
-    profile = history["profile"]
-    username = profile["username"].lower()
-    now = datetime.now(UTC).timestamp()
-    cutoff = min(float(cutoff or now), now)
-    candidates = [
-        g
-        for g in history["games"]
-        if g.get("time_class") == pool
-        and g.get("rules") == "chess"
-        and g.get("rated")
-        and 0 < g.get("end_time", 0) < cutoff
-    ]
-    if candidates:
-        cutoff = min(cutoff, math.floor(max(g["end_time"] for g in candidates) / 86400) * 86400)
-    games = recent_games(candidates, username, cutoff, max_games)
-    joined = profile.get("joined")
-    age = math.log1p(max(0, (cutoff - joined) / 86400)) if joined else None
-    return {
-        "username": username,
-        "account_id": str(profile.get("player_id", username)),
-        "avatar": profile.get("avatar"),
-        "title": profile.get("title"),
-        "platform": history.get("platform", "chess.com"),
-        "pool": pool,
-        "feature_version": FEATURE_VERSION,
-        "source_status": profile.get("status", "unknown"),
-        "cross_pool": profile.get("pools"),
-        "features": account_features(games, age),
-        "games": games,
-        "coverage": measured_coverage(games),
-    }
-
-
-def with_games(snap, games):
-    age = snap["features"].get("account_age_log")
-    return dict(snap, games=games, features=account_features(games, age), coverage=measured_coverage(games))
-
-
-GAME_BASE = [
-    "median_seconds",
-    "log_time_mad",
-    "time_iqr_ratio",
-    "time_entropy",
-    "band_5_8_share",
-    "near_zero_share",
-    "scramble_share",
-    "time_branch_correlation",
-    "time_autocorrelation",
-    "forced_gap",
-    "recapture_gap",
-    "obvious_gap",
-    "pace_drift",
-    "result_residual",
-]
-GAME_RESIDUALS = [
-    "game_residual_mean",
-    "game_residual_abs_mean",
-    "game_residual_std",
-    "game_residual_q90",
-    "game_residual_tail_share",
-]
-GAME_FEATURES = GAME_BASE + GAME_RESIDUALS
-GAME_PHRASES = {
-    "median_seconds": "Typical move time",
-    "log_time_mad": "Even move times",
-    "time_iqr_ratio": "Narrow move-time spread",
-    "time_entropy": "Little timing variety",
-    "band_5_8_share": "Move times cluster in one window",
-    "near_zero_share": "Instant moves",
-    "scramble_share": "Low-clock scrambles",
-    "time_branch_correlation": "Time ignores position complexity",
-    "time_autocorrelation": "Repeating move-time rhythm",
-    "forced_gap": "No time saved on forced moves",
-    "recapture_gap": "No time saved on recaptures",
-    "obvious_gap": "Obvious moves take as long as hard ones",
-    "pace_drift": "Pace shifts through the game",
-    "result_residual": "Result beat expectation",
-    "game_residual_mean": "Off the expected pace",
-    "game_residual_abs_mean": "Consistently off pace",
-    "game_residual_std": "Erratic against the pace model",
-    "game_residual_q90": "Unusually slow moments",
-    "game_residual_tail_share": "Frequent timing outliers",
-}
-MIN_GAME_MOVES = 12
-
-
-def obvious(move):
-    return bool(move.get("forced"))
-
-
 def game_features(game):
     moves = game["moves"]
     eligible = [m for m in moves if m["eligible"]]
@@ -470,31 +271,43 @@ def recent_games(candidates, username, cutoff, max_games):
     return parsed[::-1]
 
 
-def move_rows(game):
-    rows = []
-    for move in game.get("display_moves", game["moves"]):
-        rows.append(
-            {
-                "ply": move["ply"],
-                "san": move.get("san"),
-                "seconds": move.get("seconds"),
-                "branching": move.get("branching"),
-                "obvious": obvious(move),
-                "forced": bool(move.get("forced")),
-                "recapture": bool(move.get("recapture")),
-                "check": bool(move.get("check")),
-                "capture": bool(move.get("capture")),
-                "eligible": bool(move.get("eligible")),
-                "clock_fraction": move.get("clock_fraction"),
-                "clock_before": move.get("clock_before"),
-                "clock_after": move.get("clock_after"),
-            }
-        )
-    return rows
+def snapshot(history, pool="rapid", cutoff=None, max_games=50):
+    profile = history["profile"]
+    username = profile["username"].lower()
+    now = datetime.now(UTC).timestamp()
+    cutoff = min(float(cutoff or now), now)
+    candidates = [
+        g
+        for g in history["games"]
+        if g.get("time_class") == pool
+        and g.get("rules") == "chess"
+        and g.get("rated")
+        and 0 < g.get("end_time", 0) < cutoff
+    ]
+    if candidates:
+        cutoff = min(cutoff, math.floor(max(g["end_time"] for g in candidates) / 86400) * 86400)
+    games = recent_games(candidates, username, cutoff, max_games)
+    joined = profile.get("joined")
+    age = math.log1p(max(0, (cutoff - joined) / 86400)) if joined else None
+    return {
+        "username": username,
+        "account_id": str(profile.get("player_id", username)),
+        "avatar": profile.get("avatar"),
+        "title": profile.get("title"),
+        "platform": history.get("platform", "chess.com"),
+        "pool": pool,
+        "feature_version": FEATURE_VERSION,
+        "source_status": profile.get("status", "unknown"),
+        "cross_pool": profile.get("pools"),
+        "features": account_features(games, age),
+        "games": games,
+        "coverage": measured_coverage(games),
+    }
 
 
-def game_eligibility(game):
-    return sum(m["eligible"] for m in game["moves"]) >= MIN_GAME_MOVES
+def with_games(snap, games):
+    age = snap["features"].get("account_age_log")
+    return dict(snap, games=games, features=account_features(games, age), coverage=measured_coverage(games))
 
 
 def score_eligibility(snap):
@@ -505,78 +318,3 @@ def score_eligibility(snap):
         and coverage["eligible_clock_moves"] >= 200
         and coverage["clock_fraction"] >= 0.7
     )
-
-
-def with_games_recomputed(snap, games):
-    snap = dict(snap)
-    snap["games"] = games
-    features = {name: None for name in FEATURES}
-    features["account_age_log"] = snap["features"].get("account_age_log")
-    all_moves = [m for g in games for m in g["moves"]]
-    eligible = [m for m in all_moves if m["eligible"]]
-    times = np.array([m["seconds"] for m in eligible])
-    if games:
-        ratings = np.array([g["rating"] for g in games])
-        day_span = max(1, (games[-1]["ended_at"] - games[0]["ended_at"]) / 86400 + 1)
-        streak = best = 0
-        for g in games:
-            streak = streak + 1 if g["score"] == 1 else 0
-            best = max(streak, best)
-        features.update(
-            rating=float(ratings[-1]),
-            rating_gain=float(ratings[-1] - ratings[0]),
-            rating_slope=finite(np.polyfit(np.arange(len(games)), ratings, 1)[0]) if len(games) > 1 else None,
-            rating_volatility=finite(np.std(np.diff(ratings))) if len(games) > 1 else None,
-            result_residual=mean([g["score"] - g["expected_score"] for g in games]),
-            win_rate=mean([g["score"] == 1 for g in games]),
-            longest_win_streak=best,
-            games_per_day=len(games) / day_span,
-            active_day_fraction=len({int(g["ended_at"] // 86400) for g in games}) / day_span,
-            opponent_repeat_share=1 - len({g["opponent"].lower() for g in games}) / len(games),
-        )
-    if len(times):
-        counts, _ = np.histogram(times, bins=[0, 1, 2, 4, 8, 16, 32, 64, np.inf])
-        probabilities = counts[counts > 0] / len(times)
-        logs = np.log1p(times)
-        features.update(
-            median_seconds=median(times),
-            time_iqr_ratio=finite(
-                (np.percentile(times, 75) - np.percentile(times, 25)) / max(1, np.median(times))
-            ),
-            log_time_mad=median(abs(logs - np.median(logs))),
-            time_entropy=finite(-np.sum(probabilities * np.log2(probabilities))),
-            band_5_8_share=mean((times >= 5) & (times <= 8)),
-            time_branch_correlation=corr(logs, [m["branching"] for m in eligible]),
-        )
-    if all_moves:
-        features.update(
-            near_zero_share=mean([m["seconds"] <= 1 for m in all_moves]),
-            scramble_share=mean([m["clock_fraction"] <= 0.1 for m in all_moves]),
-            forced_median=median([m["seconds"] for m in all_moves if m["forced"]]),
-            recapture_median=median([m["seconds"] for m in all_moves if m["recapture"]]),
-        )
-    ac = []
-    for g in games:
-        ts = [math.log1p(m["seconds"]) for m in g["moves"] if m["eligible"]]
-        value = corr(ts[:-1], ts[1:])
-        if value is not None:
-            ac.append(value)
-    features["time_autocorrelation"] = mean(ac)
-    medians = [g["median_seconds"] for g in games if g["median_seconds"] is not None]
-    features["game_median_spread"] = finite(np.std(medians)) if medians else None
-    trajectory = account_trajectory(games)
-    features.update(trajectory)
-    total = sum(g["total_moves"] for g in games)
-    prior = snap["coverage"]
-    snap["features"] = features
-    snap["trajectory_candidates"] = trajectory
-    snap["coverage"] = {
-        "games": len(games),
-        "clock_games": sum(bool(g["moves"]) for g in games),
-        "valid_clock_moves": len(all_moves),
-        "eligible_clock_moves": len(eligible),
-        "clock_fraction": len(all_moves) / total if total else 0,
-        "excluded_games": prior.get("excluded_games", 0),
-        "invalid_clocks": sum(g["invalid_clocks"] for g in games),
-    }
-    return snap
