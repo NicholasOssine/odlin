@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import argparse
 import time
-from collections import defaultdict
+from collections import Counter, defaultdict
 from concurrent.futures import ProcessPoolExecutor
+from pathlib import Path
 
 import numpy as np
 
@@ -17,7 +19,7 @@ from fairplay.ml import (
     summary_metrics,
     validated_rating_bands,
 )
-from fairplay.storage import read_json, write_json
+from fairplay.storage import ARTIFACTS, DATA, read_json, write_json
 
 MINIMUM_VALIDATED_BANDS = 4
 
@@ -140,3 +142,29 @@ def train(rows, platform, pool, output):
     }
     write_json(output / "model-card.json", card)
     return card
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Fit the account model and test it on unseen accounts")
+    parser.add_argument("--platform", choices=["chess.com", "lichess"], default="chess.com")
+    parser.add_argument("--pool", choices=["rapid", "blitz"], default="rapid")
+    parser.add_argument("--snapshots", type=Path)
+    parser.add_argument("--activate", action="store_true", help="Score live accounts with this model")
+    args = parser.parse_args()
+    name = f"{args.platform}-{args.pool}"
+    rows = load_rows(args.snapshots or DATA / f"{name}-snapshots")
+    print(f"{len(rows)} accounts: {dict(Counter((row['role'], row['label']) for row in rows))}")
+    version = f"{name}-{time.strftime('%Y%m%d-%H%M%S')}"
+    card = train(rows, args.platform, args.pool, ARTIFACTS / version)
+    point = card["test"]["operating_points"]["0.02"]
+    print(
+        f"{version}: ROC AUC {card['test'].get('roc_auc', float('nan')):.3f}, rating bands {card['validated_rating_bands']}"
+    )
+    print(f"Scores of 98+: closed {point['recall']}, unmarked {point['unmarked_flag_rate']}")
+    print(f"Failed checks: {[key for key, passed in card['promotion']['checks'].items() if not passed]}")
+    if args.activate:
+        write_json(ARTIFACTS / f"active-{name}.json", {"version": version})
+
+
+if __name__ == "__main__":
+    main()
