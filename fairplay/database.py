@@ -15,6 +15,10 @@ from pathlib import Path
 
 SESSION_DAYS = 30
 USERNAME = re.compile(r"^[A-Za-z0-9_]{3,20}$")
+CODE_MINUTES = 15
+CODE_ATTEMPTS = 5
+CODE_WAIT_SECONDS = 60
+CODES_PER_DAY = 5
 EMAIL = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
 
 
@@ -128,6 +132,28 @@ def free_username(db, *wanted: str) -> str:
     return candidate
 
 
+def scan_usage(data_dir: Path, day: int, subject: str, limit: int, scan: str | None = None):
+    with connection(data_dir) as db:
+        if scan is not None:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("DELETE FROM scan_usage WHERE day < ?", (day,))
+        used = db.execute(
+            "SELECT COUNT(*) FROM scan_usage WHERE day=? AND subject=?", (day, subject)
+        ).fetchone()[0]
+        if scan is None:
+            return used
+        existing = db.execute(
+            "SELECT 1 FROM scan_usage WHERE day=? AND subject=? AND scan=?",
+            (day, subject, scan),
+        ).fetchone()
+        if existing:
+            return used
+        if used >= limit:
+            return None
+        db.execute("INSERT INTO scan_usage(day,subject,scan) VALUES(?,?,?)", (day, subject, scan))
+        return used + 1
+
+
 def normalize_email(value: str) -> str:
     email = value.strip().lower()
     if len(email) > 254 or not EMAIL.fullmatch(email):
@@ -215,6 +241,66 @@ def account_count(data_dir: Path) -> int:
         return db.execute("SELECT COUNT(*) FROM users").fetchone()[0]
 
 
+def issue_reset_code(data_dir: Path, email: str):
+    try:
+        email = normalize_email(email)
+    except ValueError:
+        return None
+    now = time.time()
+    day = int(now) // 86400
+    with connection(data_dir) as db:
+        db.execute("BEGIN IMMEDIATE")
+        user = db.execute("SELECT * FROM users WHERE email=?", (email,)).fetchone()
+        if not user:
+            return None
+        last = db.execute("SELECT * FROM reset_codes WHERE user_id=?", (user["id"],)).fetchone()
+        sent_today = last["sent_today"] if last and last["day"] == day else 0
+        if sent_today >= CODES_PER_DAY or (last and now - last["sent_at"] < CODE_WAIT_SECONDS):
+            return None
+        code = f"{secrets.randbelow(10**6):06d}"
+        db.execute(
+            "INSERT OR REPLACE INTO reset_codes VALUES(?,?,?,?,?,?,?)",
+            (
+                user["id"],
+                token_hash(f"{user['id']}:{code}"),
+                now + CODE_MINUTES * 60,
+                0,
+                now,
+                day,
+                sent_today + 1,
+            ),
+        )
+    return user, code
+
+
+def reset_password(data_dir: Path, email: str, code: str, password: str):
+    encoded = password_hash(password)
+    try:
+        email = normalize_email(email)
+    except ValueError:
+        return None
+    with connection(data_dir) as db:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute(
+            "SELECT reset_codes.* FROM reset_codes JOIN users ON users.id=reset_codes.user_id WHERE users.email=?",
+            (email,),
+        ).fetchone()
+        if (
+            not row
+            or not row["code_hash"]
+            or row["expires_at"] < time.time()
+            or row["attempts"] >= CODE_ATTEMPTS
+        ):
+            return None
+        if not hmac.compare_digest(row["code_hash"], token_hash(f"{row['user_id']}:{code.strip()}")):
+            db.execute("UPDATE reset_codes SET attempts=attempts+1 WHERE user_id=?", (row["user_id"],))
+            return None
+        db.execute("UPDATE reset_codes SET code_hash=NULL WHERE user_id=?", (row["user_id"],))
+        db.execute("UPDATE users SET password_hash=? WHERE id=?", (encoded, row["user_id"]))
+        db.execute("DELETE FROM sessions WHERE user_id=?", (row["user_id"],))
+        return db.execute("SELECT * FROM users WHERE id=?", (row["user_id"],)).fetchone()
+
+
 def token_hash(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
@@ -272,7 +358,7 @@ def link_account(
             (provider, provider_user_id),
         ).fetchone()
         if owner and owner["user_id"] != user_id:
-            raise ValueError("That chess account is already linked to another Fairplay account.")
+            raise ValueError("That chess account is already linked to another Odlin account.")
         db.execute(
             """INSERT INTO linked_accounts(user_id,provider,provider_user_id,username,avatar,linked_at)
                VALUES(?,?,?,?,?,?) ON CONFLICT(user_id,provider) DO UPDATE SET
@@ -319,12 +405,7 @@ def saved_report(data_dir: Path, user_id: str, report_id: str):
             "SELECT report_json FROM saved_reports WHERE user_id=? AND report_id=?",
             (user_id, report_id),
         ).fetchone()
-    if not row or not row["report_json"]:
-        return None
-    try:
-        return json.loads(row["report_json"])
-    except ValueError:
-        return None
+    return json.loads(row["report_json"]) if row else None
 
 
 def clear_reports(data_dir: Path, user_id: str):
@@ -352,4 +433,53 @@ def consume_oauth_state(data_dir: Path, state: str, provider: str):
         ).fetchone()
         if row:
             db.execute("DELETE FROM oauth_states WHERE state_hash=?", (token_hash(state),))
+        return row
+
+
+def create_login_state(data_dir: Path, redirect_uri: str, next_path: str):
+    state, verifier = secrets.token_urlsafe(32), secrets.token_urlsafe(48)
+    now = time.time()
+    with connection(data_dir) as db:
+        db.execute("DELETE FROM login_states WHERE expires_at < ?", (now,))
+        db.execute(
+            "INSERT INTO login_states(state_hash,verifier,redirect_uri,next_path,expires_at) VALUES(?,?,?,?,?)",
+            (token_hash(state), verifier, redirect_uri, next_path, now + 600),
+        )
+    return state, verifier
+
+
+def consume_login_state(data_dir: Path, state: str):
+    with connection(data_dir) as db:
+        row = db.execute(
+            "SELECT * FROM login_states WHERE state_hash=? AND expires_at>?", (token_hash(state), time.time())
+        ).fetchone()
+        if row:
+            db.execute("DELETE FROM login_states WHERE state_hash=?", (token_hash(state),))
+        return row
+
+
+def user_for_google(data_dir: Path, sub: str, email: str, name: str):
+    email = normalize_email(email)
+    now = time.time()
+    with connection(data_dir) as db:
+        row = db.execute(
+            "SELECT users.* FROM google_identities JOIN users ON users.id=google_identities.user_id WHERE google_sub=?",
+            (sub,),
+        ).fetchone()
+        if row:
+            return row
+        row = db.execute("SELECT * FROM users WHERE email=?", (email,)).fetchone()
+        if not row:
+            identity = uuid.uuid4().hex
+            display = (name or email.split("@")[0]).strip()[:50]
+            if len(display) < 2:
+                display = email.split("@")[0][:50].ljust(2, "_")
+            db.execute(
+                "INSERT INTO users(id,email,username,display_name,password_hash,created_at) VALUES(?,?,?,?,?,?)",
+                (identity, email, free_username(db, display, email.split("@")[0]), display, "google", now),
+            )
+            row = db.execute("SELECT * FROM users WHERE id=?", (identity,)).fetchone()
+        db.execute(
+            "INSERT INTO google_identities(google_sub,user_id,linked_at) VALUES(?,?,?)", (sub, row["id"], now)
+        )
         return row
