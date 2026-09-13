@@ -14,12 +14,13 @@ from contextlib import contextmanager
 from pathlib import Path
 
 SESSION_DAYS = 30
+USERNAME = re.compile(r"^[A-Za-z0-9_]{3,20}$")
 EMAIL = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
 
 
 def database_path(data_dir: Path) -> Path:
     configured = os.environ.get("FAIRPLAY_DATABASE_PATH")
-    return Path(configured).expanduser().resolve() if configured else data_dir / "fairplay.sqlite3"
+    return Path(configured).expanduser().resolve() if configured else data_dir / "odlin.sqlite3"
 
 
 @contextmanager
@@ -44,6 +45,7 @@ def initialize(data_dir: Path):
             CREATE TABLE IF NOT EXISTS users (
                 id TEXT PRIMARY KEY,
                 email TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                username TEXT NOT NULL UNIQUE COLLATE NOCASE,
                 display_name TEXT NOT NULL,
                 password_hash TEXT NOT NULL,
                 created_at REAL NOT NULL
@@ -57,7 +59,7 @@ def initialize(data_dir: Path):
             CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id);
             CREATE TABLE IF NOT EXISTS linked_accounts (
                 user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-                provider TEXT NOT NULL CHECK(provider IN ('chess.com', 'lichess')),
+                provider TEXT NOT NULL CHECK(provider = 'lichess'),
                 provider_user_id TEXT NOT NULL,
                 username TEXT NOT NULL,
                 avatar TEXT,
@@ -70,11 +72,39 @@ def initialize(data_dir: Path):
                 report_id TEXT NOT NULL,
                 username TEXT NOT NULL,
                 platform TEXT NOT NULL,
-                report_json TEXT,
+                report_json TEXT NOT NULL,
                 saved_at REAL NOT NULL,
                 PRIMARY KEY(user_id, report_id)
             );
             CREATE INDEX IF NOT EXISTS saved_reports_recent ON saved_reports(user_id, saved_at DESC);
+            CREATE TABLE IF NOT EXISTS scan_usage (
+                day INTEGER NOT NULL,
+                subject TEXT NOT NULL,
+                scan TEXT NOT NULL,
+                PRIMARY KEY(day, subject, scan)
+            );
+            CREATE TABLE IF NOT EXISTS google_identities (
+                google_sub TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                linked_at REAL NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS google_identities_user ON google_identities(user_id);
+            CREATE TABLE IF NOT EXISTS login_states (
+                state_hash TEXT PRIMARY KEY,
+                verifier TEXT NOT NULL,
+                redirect_uri TEXT NOT NULL,
+                next_path TEXT NOT NULL,
+                expires_at REAL NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS reset_codes (
+                user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+                code_hash TEXT,
+                expires_at REAL NOT NULL,
+                attempts INTEGER NOT NULL,
+                sent_at REAL NOT NULL,
+                day INTEGER NOT NULL,
+                sent_today INTEGER NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS oauth_states (
                 state_hash TEXT PRIMARY KEY,
                 user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -86,9 +116,16 @@ def initialize(data_dir: Path):
             );
             """
         )
-        columns = {row["name"] for row in db.execute("PRAGMA table_info(saved_reports)")}
-        if "report_json" not in columns:
-            db.execute("ALTER TABLE saved_reports ADD COLUMN report_json TEXT")
+
+
+def free_username(db, *wanted: str) -> str:
+    cleaned = [re.sub(r"[^A-Za-z0-9_]", "", value)[:20] for value in wanted]
+    base = next((value for value in cleaned if len(value) >= 3), "player")
+    candidate, number = base, 1
+    while db.execute("SELECT 1 FROM users WHERE username=?", (candidate,)).fetchone():
+        number += 1
+        candidate = base[: 20 - len(str(number))] + str(number)
+    return candidate
 
 
 def normalize_email(value: str) -> str:
@@ -99,8 +136,8 @@ def normalize_email(value: str) -> str:
 
 
 def password_hash(password: str) -> str:
-    if len(password) < 12 or len(password) > 256:
-        raise ValueError("Use at least 12 characters for your password.")
+    if not 8 <= len(password) <= 256:
+        raise ValueError("Use between 8 and 256 characters for your password.")
     salt = secrets.token_bytes(16)
     value = hashlib.scrypt(password.encode(), salt=salt, n=2**15, r=8, p=1, dklen=32, maxmem=64 * 1024 * 1024)
     return (
@@ -133,6 +170,7 @@ def verify_password(password: str, encoded: str) -> bool:
 def public_user(row, accounts=None):
     return {
         "id": row["id"],
+        "username": row["username"],
         "email": row["email"],
         "display_name": row["display_name"],
         "created_at": row["created_at"],
@@ -140,31 +178,41 @@ def public_user(row, accounts=None):
     }
 
 
-def create_user(data_dir: Path, email: str, password: str, display_name: str):
+def create_user(data_dir: Path, email: str, password: str, username: str):
     email = normalize_email(email)
-    display_name = display_name.strip()
-    if not 2 <= len(display_name) <= 50:
-        raise ValueError("Enter a name between 2 and 50 characters.")
+    username = username.strip()
+    if not USERNAME.fullmatch(username):
+        raise ValueError("Use 3 to 20 letters, numbers or underscores for your username.")
+    encoded = password_hash(password)
     identity = uuid.uuid4().hex
     try:
         with connection(data_dir) as db:
             db.execute(
-                "INSERT INTO users(id,email,display_name,password_hash,created_at) VALUES(?,?,?,?,?)",
-                (identity, email, display_name, password_hash(password), time.time()),
+                "INSERT INTO users(id,email,username,display_name,password_hash,created_at) VALUES(?,?,?,?,?,?)",
+                (identity, email, username, username, encoded, time.time()),
             )
             return db.execute("SELECT * FROM users WHERE id=?", (identity,)).fetchone()
     except sqlite3.IntegrityError as exc:
-        raise ValueError("An account with that email already exists.") from exc
+        taken = "username" if "username" in str(exc) else "email"
+        raise ValueError(f"An account with that {taken} already exists.") from exc
 
 
-def authenticate(data_dir: Path, email: str, password: str):
-    try:
-        email = normalize_email(email)
-    except ValueError:
-        return None
+def authenticate(data_dir: Path, identifier: str, password: str):
+    identifier = identifier.strip()
+    column = "email" if "@" in identifier else "username"
     with connection(data_dir) as db:
-        row = db.execute("SELECT * FROM users WHERE email=?", (email,)).fetchone()
+        row = db.execute(f"SELECT * FROM users WHERE {column}=?", (identifier,)).fetchone()
     return row if row and verify_password(password, row["password_hash"]) else None
+
+
+def has_account(data_dir: Path, email: str) -> bool:
+    with connection(data_dir) as db:
+        return db.execute("SELECT 1 FROM users WHERE email=?", (email.strip(),)).fetchone() is not None
+
+
+def account_count(data_dir: Path) -> int:
+    with connection(data_dir) as db:
+        return db.execute("SELECT COUNT(*) FROM users").fetchone()[0]
 
 
 def token_hash(token: str) -> str:
