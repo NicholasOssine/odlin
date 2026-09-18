@@ -97,36 +97,6 @@ def rating_gap_note(pools):
     }
 
 
-def pool_rank(report):
-    scoring, coverage = report["scoring"], report["coverage"]
-    return (
-        scoring["score"] is not None,
-        scoring["state"] != "insufficient_data",
-        coverage["games"],
-        coverage["eligible_clock_moves"],
-    )
-
-
-def account_report(built):
-    lead = max(built, key=pool_rank)
-    details = ("scoring", "reasons", "coverage", "rating_history", "histogram", "recent_games")
-    shared = {key: value for key, value in lead.items() if key not in details}
-    return {**shared, "pools": {report["pool"]: {key: report[key] for key in details} for report in built}}
-
-
-def pool_summary(report, selected):
-    s, c = report["scoring"], report["coverage"]
-    return {
-        "pool": report["pool"],
-        "selected": selected,
-        "score": s["score"],
-        "score_interval_95": s.get("score_interval_95"),
-        "state": s["state"],
-        "games": c["games"],
-        "eligible_clock_moves": c["eligible_clock_moves"],
-    }
-
-
 def build_report(snap, scorer=None):
     if scorer:
         scoring = scorer.score(snap)
@@ -150,3 +120,20 @@ def build_report(snap, scorer=None):
         "histogram": move_time_histogram(games),
         "recent_games": [{"opponent": g["opponent"], "url": g["url"]} for g in games[-3:][::-1]],
     }
+
+
+def pool_rank(report):
+    scoring, coverage = report["scoring"], report["coverage"]
+    return (
+        scoring["score"] is not None,
+        scoring["state"] != "insufficient_data",
+        coverage["games"],
+        coverage["eligible_clock_moves"],
+    )
+
+
+def account_report(built):
+    lead = max(built, key=pool_rank)
+    details = ("scoring", "reasons", "coverage", "rating_history", "histogram", "recent_games")
+    shared = {key: value for key, value in lead.items() if key not in details}
+    return {**shared, "pools": {report["pool"]: {key: report[key] for key in details} for report in built}}
