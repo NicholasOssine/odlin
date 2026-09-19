@@ -92,14 +92,7 @@ a {
   outline-offset: 3px;
   border-radius: 2px;
 }
-p,
-h1,
-h2,
-h3,
-dl,
-ul {
-  margin: 0;
-}
+
 .sr-only {
   position: absolute;
   width: 1px;
@@ -108,6 +101,7 @@ ul {
   clip-path: inset(50%);
   white-space: nowrap;
 }
+
 .shell {
   display: flex;
   flex-direction: column;
@@ -123,23 +117,156 @@ ul {
   justify-content: space-between;
   height: 64px;
 }
+
 .mark {
   display: flex;
   align-items: center;
   gap: 10px;
   font-family: var(--display);
   font-size: 17px;
-  letter-spacing: 0.02em;
 }
-.mark b {
-  font-weight: 600;
-}
+
 .mark span {
   color: var(--dim);
   font-weight: 400;
 }
+
 .mark svg {
   display: block;
+}
+
+.accounts-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  margin-right: 8px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  color: var(--dim);
+  font-size: 12px;
+  text-decoration: none;
+}
+
+.accounts-button:hover {
+  color: var(--text);
+}
+
+.accounts-button.primary {
+  border-color: color-mix(in srgb, var(--focus) 50%, var(--line));
+  color: var(--text);
+}
+
+.tabs {
+  display: flex;
+  margin-left: auto;
+}
+
+.tabs a {
+  text-decoration: none;
+  padding: 4px 0;
+}
+
+.notice {
+  margin: 18px 0 0;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-left: 2px solid var(--high);
+  border-radius: 3px;
+  background: var(--panel);
+  color: var(--dim);
+}
+
+.waiting {
+  display: grid;
+  padding: 96px 0;
+  place-items: center;
+}
+
+.waiting .odlin-mark {
+  width: 46px;
+}
+
+.who {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 30px 0 0;
+  font-size: 14px;
+  color: var(--dim);
+}
+
+.who b {
+  font-size: 19px;
+  font-weight: 600;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.who i {
+  font-style: normal;
+  color: var(--faint);
+}
+
+.identity {
+  display: flex;
+  align-items: baseline;
+  gap: 9px;
+  min-width: 0;
+}
+
+.block {
+  padding: 30px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.block h2 {
+  margin: 0 0 18px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--dim);
+}
+
+.act {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 38px;
+  padding: 0 16px;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  background: var(--raised);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.act:hover {
+  border-color: var(--dim);
+}
+
+.dialog-close {
+  position: absolute;
+  top: 15px;
+  right: 15px;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border: 0;
+  background: transparent;
+  color: var(--dim);
+}
+p,
+h1,
+h2,
+h3,
+dl,
+ul {
+  margin: 0;
+}
+.mark b {
+  font-weight: 600;
 }
 .theme {
   display: grid;
@@ -153,20 +280,6 @@ ul {
 }
 .theme:hover {
   color: var(--text);
-}
-
-.tabs {
-  display: flex;
-  gap: 18px;
-  margin-left: auto;
-  margin-right: 18px;
-  font-size: 14px;
-}
-.tabs a {
-  color: var(--faint);
-  text-decoration: none;
-  padding: 4px 0;
-  border-bottom: 1px solid transparent;
 }
 .tabs a:hover {
   color: var(--dim);
@@ -274,15 +387,6 @@ ul {
   color: var(--text);
   border-color: var(--dim);
 }
-.notice {
-  margin: 18px 0 0;
-  padding: 14px 16px;
-  border: 1px solid var(--line);
-  border-left: 2px solid var(--high);
-  border-radius: 3px;
-  background: var(--panel);
-  color: var(--dim);
-}
 
 .where {
   display: flex;
@@ -327,13 +431,6 @@ ul {
   color: var(--text);
   border-color: var(--dim);
 }
-
-.waiting {
-  display: flex;
-  gap: 5px;
-  padding: 96px 0;
-  justify-content: center;
-}
 .waiting i {
   width: 16px;
   height: 16px;
@@ -354,25 +451,6 @@ ul {
   40% {
     background: var(--dim);
   }
-}
-
-.who {
-  display: flex;
-  align-items: baseline;
-  gap: 10px;
-  padding: 30px 0 0;
-  font-size: 14px;
-  color: var(--dim);
-}
-.who b {
-  font-size: 19px;
-  font-weight: 600;
-  color: var(--text);
-  overflow-wrap: anywhere;
-}
-.who i {
-  font-style: normal;
-  color: var(--faint);
 }
 .verdict {
   display: flex;
@@ -440,17 +518,6 @@ ul {
   box-shadow:
     0 0 0 2px var(--bg),
     0 0 0 3px var(--verdict);
-}
-
-.block {
-  padding: 30px 0;
-  border-bottom: 1px solid var(--line);
-}
-.block h2 {
-  margin: 0 0 18px;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--dim);
 }
 .spread {
   position: relative;
@@ -565,21 +632,6 @@ ul {
   display: flex;
   gap: 8px;
   margin-top: 16px;
-}
-.act {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  height: 38px;
-  padding: 0 16px;
-  border: 1px solid var(--line);
-  border-radius: 3px;
-  background: var(--raised);
-  font-size: 14px;
-  font-weight: 600;
-}
-.act:hover {
-  border-color: var(--dim);
 }
 .act.flag {
   color: var(--verdict);
