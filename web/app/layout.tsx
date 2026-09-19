@@ -1,18 +1,28 @@
 import type { Metadata } from 'next';
+import '@fontsource-variable/manrope';
 import './globals.css';
+
 export const metadata: Metadata = {
-  title: 'Fairplay Lab',
+  title: 'Odlin - Chess fair-play analysis',
   description:
-    'A local workspace for evidence-based chess player-history analysis.',
-  robots: { index: false, follow: false },
+    'Analyze public Chess.com and Lichess account history for patterns associated with suspicious play.',
+  icons: { icon: '/favicon.svg' },
 };
-const theme =
-  "try{var t=localStorage.getItem('fairplay-theme');if(t==='light'||t==='dark')document.documentElement.dataset.theme=t}catch(e){}";
-export default function RootLayout({
-  children,
-}: Readonly<{ children: React.ReactNode }>) {
+
+const theme = `(() => {
+  const light = matchMedia('(prefers-color-scheme: light)');
+  const apply = () => {
+    let choice;
+    try { choice = localStorage.getItem('odlin-theme'); } catch {}
+    document.documentElement.dataset.theme = choice || (light.matches ? 'light' : 'dark');
+  };
+  apply();
+  light.addEventListener('change', apply);
+})()`;
+
+export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   return (
-    <html lang="en" data-theme="dark">
+    <html lang="en" data-theme="dark" suppressHydrationWarning>
       <body>
         <script dangerouslySetInnerHTML={{ __html: theme }} />
         {children}
