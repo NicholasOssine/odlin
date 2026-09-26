@@ -1,0 +1,238 @@
+.suggestions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-top: 10px;
+}
+
+.suggestions span {
+  align-self: center;
+  color: var(--faint);
+  font-size: 13px;
+}
+
+.suggestions button {
+  padding: 4px 10px;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  background: var(--raised);
+}
+
+.waiting.compact {
+  gap: 3px;
+  padding: 0;
+}
+
+.waiting.compact i {
+  width: 9px;
+  height: 9px;
+}
+
+.shell.report-shell {
+  max-width: 1040px;
+  padding-bottom: 72px;
+}
+
+.hero {
+  position: relative;
+  display: grid;
+  align-content: start;
+  min-height: calc(100vh - 78px);
+  padding: 90px max(24px, calc((100vw - 1120px) / 2)) 105px;
+  isolation: isolate;
+}
+
+.hero::before {
+  position: absolute;
+  inset: 8% 14% 15%;
+  z-index: -2;
+  background: radial-gradient(ellipse, color-mix(in srgb, var(--accent) 5%, transparent), transparent 68%);
+  content: '';
+  filter: blur(30px);
+}
+
+.hero-copy {
+  max-width: 920px;
+  margin: 0 auto;
+  text-align: center;
+}
+
+.hero-kicker {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--accent);
+  font-family: ui-monospace, 'Cascadia Mono', monospace;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: .17em;
+}
+
+.hero-copy h1 {
+  margin: 24px 0 0;
+  font-family: var(--display);
+  font-size: clamp(52px, 8vw, 92px);
+  font-weight: 590;
+  line-height: .98;
+  letter-spacing: -.055em;
+}
+
+.hero-copy h2 {
+  margin: 18px 0 0;
+  color: var(--dim);
+  font-size: clamp(20px, 2.8vw, 30px);
+  font-weight: 420;
+  letter-spacing: -.025em;
+}
+
+.hero-copy > p {
+  max-width: 600px;
+  margin: 15px auto 0;
+  color: var(--faint);
+  font-size: 15px;
+}
+
+.hero-mark {
+  display: block;
+  margin: 0 auto 22px;
+}
+
+.hero-action {
+  width: min(800px, 100%);
+  margin: 50px auto 0;
+}
+
+.analysis-form {
+  width: 100%;
+}
+
+.analysis-entry {
+  display: flex;
+  padding: 6px;
+  border: 1px solid color-mix(in srgb, var(--dim) 34%, var(--line));
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--panel) 94%, transparent);
+  box-shadow: 0 24px 70px rgb(0 0 0 / 30%);
+  transition: border-color 180ms ease, box-shadow 180ms ease, transform 180ms ease;
+}
+
+.analysis-entry:focus-within {
+  border-color: color-mix(in srgb, var(--accent) 58%, var(--line));
+  box-shadow: 0 24px 80px rgb(0 0 0 / 36%), 0 0 0 3px color-mix(in srgb, var(--accent) 8%, transparent);
+  transform: translateY(-1px);
+}
+
+.analysis-entry label {
+  position: relative;
+  display: flex;
+  flex: 1;
+  align-items: center;
+  min-width: 0;
+}
+
+.analysis-entry label > svg {
+  position: absolute;
+  left: 18px;
+  color: var(--faint);
+}
+
+.analysis-entry input {
+  width: 100%;
+  height: 58px;
+  padding: 0 18px 0 52px;
+  border: 0;
+  background: transparent;
+  outline: 0;
+  font-size: 17px;
+}
+
+.analysis-entry input::placeholder {
+  color: color-mix(in srgb, var(--faint) 78%, transparent);
+}
+
+.analysis-entry > button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 11px;
+  min-width: 142px;
+  padding: 0 22px;
+  border: 0;
+  border-radius: 7px;
+  background: var(--accent);
+  color: var(--on-accent, #11150e);
+  font-weight: 700;
+  transition: transform 140ms ease, filter 140ms ease;
+}
+
+.analysis-entry > button:hover:not(:disabled) {
+  filter: brightness(1.06);
+  transform: translateX(1px);
+}
+
+.analysis-entry > button:active:not(:disabled) {
+  transform: scale(.985);
+}
+
+.analysis-entry > button:disabled {
+  opacity: .55;
+  cursor: wait;
+}
+
+.platform-toggle {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin: 11px 0 0;
+  padding: 0 4px;
+  border: 0;
+}
+
+.platform-toggle button {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 9px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--faint);
+  font-size: 12px;
+}
+
+.platform-toggle button svg {
+  flex: none;
+}
+
+.platform-toggle button.on {
+  background: var(--raised);
+  color: var(--text);
+}
+
+.platform-toggle button.on svg {
+  color: var(--accent);
+}
+
+.platform-toggle > span {
+  margin-left: auto;
+  color: var(--faint);
+  font-size: 12px;
+}
+
+.signup-note {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.signup-note svg {
+  color: var(--accent);
+}
+
+.signup-note small {
+  margin-left: 2px;
+  padding-left: 8px;
+  border-left: 1px solid var(--line);
+  color: var(--faint);
+  font-size: 10px;
+}
