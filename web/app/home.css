@@ -236,3 +236,187 @@
   color: var(--faint);
   font-size: 10px;
 }
+
+.hero .notice {
+  max-width: 800px;
+  margin-inline: auto;
+  text-align: left;
+}
+
+.hero-scroll {
+  position: absolute;
+  left: 50%;
+  bottom: 22px;
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  color: var(--faint);
+  font-size: 10px;
+  text-decoration: none;
+  text-transform: uppercase;
+  letter-spacing: .15em;
+  transform: translateX(-50%);
+}
+
+.hero-scroll i {
+  width: 1px;
+  height: 23px;
+  background: linear-gradient(var(--accent), transparent);
+}
+
+.landing-content {
+  width: min(1120px, calc(100% - 48px));
+  margin: 0 auto;
+}
+
+.example-section,
+.signals-section,
+.interpretation-section {
+  padding: 125px 0;
+}
+
+.section-heading {
+  max-width: 720px;
+}
+
+.section-heading h2,
+.final-cta h2 {
+  margin: 17px 0 0;
+  font-family: var(--display);
+  font-size: clamp(38px, 5.3vw, 64px);
+  font-weight: 550;
+  line-height: 1.05;
+  letter-spacing: -.045em;
+}
+
+.section-heading > p {
+  max-width: 620px;
+  margin-top: 18px;
+  color: var(--dim);
+  font-size: 17px;
+  line-height: 1.65;
+}
+
+.example-report {
+  margin-top: 54px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  background: linear-gradient(145deg, color-mix(in srgb, var(--raised) 55%, var(--panel)), var(--panel) 62%);
+  box-shadow: 0 34px 100px rgb(0 0 0 / 20%);
+}
+
+.example-report > header {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  padding: 20px 23px;
+  border-bottom: 1px solid var(--line);
+}
+
+.example-avatar {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--raised);
+  font: 600 18px var(--display);
+}
+
+.example-report header > div:nth-child(2) {
+  display: grid;
+}
+
+.example-report header span {
+  color: var(--faint);
+  font: 9px ui-monospace, monospace;
+  letter-spacing: .13em;
+}
+
+.example-report header h3 {
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.example-report header p {
+  color: var(--faint);
+  font-size: 12px;
+}
+
+.example-report header > small {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  margin-left: auto;
+  color: var(--dim);
+  font: 9px ui-monospace, monospace;
+  letter-spacing: .12em;
+}
+
+.example-report header > small i {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 9px var(--accent);
+}
+
+.example-report > footer {
+  display: flex;
+  gap: 28px;
+  padding: 15px 23px;
+  border-top: 1px solid var(--line);
+  color: var(--faint);
+  font-size: 11px;
+}
+
+.example-report > footer span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.example-report > footer span:last-child {
+  margin-left: auto;
+}
+
+.signals-section {
+  border-top: 1px solid var(--line);
+}
+
+.signal-process {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 0;
+  margin-top: 60px;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+}
+
+.signal-process article {
+  padding: 30px 36px 34px 0;
+}
+
+.signal-process article + article {
+  padding-left: 36px;
+  border-left: 1px solid var(--line);
+}
+
+.signal-process b {
+  color: var(--accent);
+  font: 10px ui-monospace, monospace;
+}
+
+.signal-process h3 {
+  margin: 45px 0 10px;
+  font-size: 17px;
+  font-weight: 600;
+}
+
+.signal-process p {
+  color: var(--faint);
+  font-size: 13px;
+  line-height: 1.7;
+}
