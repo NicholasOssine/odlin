@@ -420,3 +420,102 @@
   font-size: 13px;
   line-height: 1.7;
 }
+
+.risk-bands {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+  margin-top: 52px;
+}
+
+.risk-bands article {
+  position: relative;
+  min-height: 205px;
+  padding: 26px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--panel);
+}
+
+.risk-bands article::after {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 3px;
+  background: var(--good);
+  content: '';
+}
+
+.risk-bands article.high::after {
+  background: var(--high);
+}
+
+.risk-bands article.mid::after {
+  background: var(--watch);
+}
+
+.risk-bands b {
+  display: block;
+  font: 550 55px/1 var(--display);
+  letter-spacing: -.04em;
+}
+
+.risk-bands span {
+  display: block;
+  margin-top: 14px;
+  color: var(--good);
+  font: 600 9px ui-monospace, monospace;
+  letter-spacing: .14em;
+}
+
+.risk-bands .high span {
+  color: var(--high);
+}
+
+.risk-bands .mid span {
+  color: var(--watch);
+}
+
+.risk-bands p {
+  max-width: 260px;
+  margin-top: 13px;
+  color: var(--faint);
+  font-size: 13px;
+}
+
+.responsibility-note {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 17px;
+  max-width: 850px;
+  margin-top: 30px;
+  padding: 22px 25px;
+  border: 1px solid color-mix(in srgb, var(--accent) 18%, var(--line));
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--accent) 3%, var(--panel));
+  color: var(--dim);
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+.responsibility-note svg {
+  color: var(--accent);
+}
+
+.final-cta {
+  padding: 130px 0;
+  text-align: center;
+}
+
+.final-cta > p {
+  margin: 14px 0 38px;
+  color: var(--faint);
+}
+
+.final-cta .analysis-form {
+  width: min(800px, 100%);
+  margin: 0 auto;
+  text-align: left;
+}
