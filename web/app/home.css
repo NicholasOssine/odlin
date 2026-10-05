@@ -519,3 +519,45 @@
   margin: 0 auto;
   text-align: left;
 }
+
+.report-experience {
+  padding-top: 38px;
+}
+
+.report-search {
+  display: flex;
+  justify-content: center;
+  padding: 0 0 4px;
+}
+
+.report-search > * {
+  width: 100%;
+}
+
+.analysis-form.compact {
+  max-width: 620px;
+}
+
+.analysis-form.compact .analysis-entry {
+  padding: 4px;
+  box-shadow: none;
+}
+
+.analysis-form.compact .analysis-entry input {
+  height: 42px;
+  font-size: 14px;
+}
+
+.analysis-form.compact .analysis-entry > button {
+  min-width: 112px;
+}
+
+.analysis-dashboard {
+  width: min(760px, calc(100% - 40px));
+  margin: clamp(32px, 8vh, 100px) auto;
+}
+
+.analysis-dashboard h1 {
+  margin: 0 0 20px;
+  font-size: clamp(28px, 5vw, 42px);
+}
