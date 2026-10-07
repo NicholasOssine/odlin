@@ -561,3 +561,163 @@
   margin: 0 0 20px;
   font-size: clamp(28px, 5vw, 42px);
 }
+
+.scan-allowance {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px 12px;
+  margin: 12px 0;
+  color: var(--faint);
+  font-size: 13px;
+}
+
+.scan-allowance a {
+  color: var(--text);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.scan-toast-slot {
+  position: fixed;
+  z-index: 40;
+  right: 0;
+  bottom: 24px;
+  left: 0;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.scan-toast {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  overflow: hidden;
+  padding: 11px 18px 13px;
+  border: 1px solid var(--line);
+  border-radius: 99px;
+  background: var(--panel);
+  box-shadow: 0 10px 30px rgb(0 0 0 / .22);
+  color: var(--dim);
+  font-size: 13px;
+  white-space: nowrap;
+  animation: scan-toast 6s ease both;
+}
+
+.scan-toast strong {
+  color: var(--text);
+}
+
+.scan-toast i {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  width: calc(var(--left) * 100%);
+  height: 2px;
+  background: var(--accent);
+}
+
+@keyframes scan-toast {
+  0% {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  6%,
+  80% {
+    opacity: 1;
+    transform: none;
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+
+.dashboard-library {
+  margin: 30px 0 22px;
+  border-top: 1px solid var(--line);
+  padding-top: 20px;
+}
+
+.dashboard-library h2 {
+  margin: 0 0 10px;
+  font-size: 20px;
+}
+
+.dashboard-library p {
+  color: var(--faint);
+}
+
+.dashboard-library ul {
+  display: grid;
+  gap: 8px;
+  padding: 0;
+  list-style: none;
+}
+
+.dashboard-library button {
+  display: grid;
+  grid-template-columns: 1fr auto auto;
+  gap: 12px;
+  align-items: center;
+  width: 100%;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  text-align: left;
+}
+
+.dashboard-library button:hover {
+  border-color: var(--accent);
+}
+
+.dashboard-library strong {
+  overflow-wrap: anywhere;
+}
+
+.dashboard-library small {
+  color: var(--faint);
+}
+
+.report-experience > section {
+  padding: 0 28px 28px;
+  border: 1px solid var(--line);
+  border-top: 0;
+  border-radius: 0 0 11px 11px;
+  background: color-mix(in srgb, var(--panel) 82%, transparent);
+}
+
+.report-experience .account-who {
+  padding-top: 27px;
+}
+
+.report-experience .block h2 {
+  color: var(--text);
+  font-size: 14px;
+  letter-spacing: -.01em;
+}
+
+.report-method {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 23px;
+  color: var(--faint);
+  font-size: 11px;
+}
+
+.report-method svg {
+  color: var(--accent);
+}
+
+.report-method a {
+  color: var(--dim);
+}
+
+.shell:not(.report-shell) {
+  max-width: 980px;
+}
