@@ -721,3 +721,291 @@
 .shell:not(.report-shell) {
   max-width: 980px;
 }
+
+@media (max-width: 800px) {
+  .hero {
+    padding-inline: 24px;
+  }
+
+  .signal-process {
+    grid-template-columns: 1fr;
+  }
+
+  .signal-process article,
+  .signal-process article + article {
+    padding: 25px 0;
+    border-left: 0;
+    border-top: 1px solid var(--line);
+  }
+
+  .signal-process article:first-child {
+    border-top: 0;
+  }
+
+  .signal-process h3 {
+    margin-top: 20px;
+  }
+
+  .analysis-form.compact {
+    max-width: none;
+  }
+}
+
+@media (max-width: 600px) {
+  .hero {
+    min-height: calc(100svh - 66px);
+    padding: 68px 18px 88px;
+  }
+
+  .hero-copy h1 {
+    font-size: clamp(47px, 15vw, 67px);
+  }
+
+  .hero-copy h2 {
+    font-size: 20px;
+  }
+
+  .hero-action {
+    margin-top: 36px;
+  }
+
+  .analysis-entry {
+    display: grid;
+    padding: 5px;
+  }
+
+  .analysis-entry input {
+    height: 54px;
+    padding-left: 47px;
+    font-size: 14px;
+  }
+
+  .analysis-entry label > svg {
+    left: 15px;
+    width: 17px;
+  }
+
+  .analysis-entry > button {
+    min-height: 48px;
+  }
+
+  .signup-note small {
+    display: none;
+  }
+
+  .hero-scroll {
+    bottom: 14px;
+  }
+
+  .landing-content,
+  .example-section,
+  .signals-section,
+  .interpretation-section {
+    padding: 88px 0;
+  }
+
+  .section-heading h2,
+  .final-cta h2 {
+    font-size: 39px;
+  }
+
+  .example-report {
+    margin-top: 36px;
+  }
+
+  .example-report > header {
+    padding: 16px;
+  }
+
+  .example-report header > small {
+    display: none;
+  }
+
+  .example-report > footer {
+    flex-wrap: wrap;
+    gap: 10px 18px;
+  }
+
+  .example-report > footer span:last-child {
+    width: 100%;
+    margin-left: 0;
+  }
+
+  .risk-bands {
+    grid-template-columns: 1fr;
+  }
+
+  .risk-bands article {
+    min-height: 160px;
+  }
+
+  .final-cta {
+    padding: 95px 0;
+  }
+
+  .report-shell {
+    padding-inline: 14px;
+  }
+
+  .report-experience > section {
+    padding-inline: 17px;
+  }
+
+  .report-method {
+    align-items: flex-start;
+    text-align: left;
+  }
+}
+
+.example-body {
+  padding: 22px;
+}
+
+:root .example-body .player-result,
+.example-body .player-result {
+  margin: 0;
+  border: 0;
+  box-shadow: none;
+}
+
+.example-evidence {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0 36px;
+  align-items: start;
+}
+
+@media (max-width: 800px) {
+  .example-body {
+    padding: 12px;
+  }
+
+  .example-evidence {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 600px) {
+  :root .analysis-form .analysis-entry {
+    gap: 6px;
+    border-radius: 22px;
+  }
+
+  :root .analysis-form .analysis-entry > button {
+    justify-content: center;
+    border-radius: 16px;
+  }
+
+  .platform-toggle .signup-note {
+    flex-basis: 100%;
+    justify-content: center;
+    margin: 6px 0 0;
+  }
+
+  .platform-toggle {
+    flex-wrap: wrap;
+    justify-content: center;
+  }
+}
+
+.dashboard-library button {
+  background: var(--card, var(--panel));
+  color: var(--text);
+}
+
+.analysis-progress {
+  display: grid;
+  justify-items: center;
+  gap: 18px;
+  width: min(460px, 100%);
+  margin: 48px auto 8px;
+  scroll-margin-bottom: 96px;
+  padding: 32px 28px 26px;
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  background: color-mix(in srgb, var(--panel) 90%, transparent);
+  text-align: center;
+}
+
+.analysis-progress .odlin-mark {
+  width: 56px;
+}
+
+.analysis-progress p {
+  min-height: 3em;
+  margin: 0;
+  color: var(--text);
+  font-size: 17px;
+  line-height: 1.5;
+  text-wrap: balance;
+  animation: progress-in 400ms ease-out both;
+}
+
+.progress-steps {
+  display: flex;
+  gap: 6px;
+  width: min(240px, 100%);
+}
+
+.progress-steps i {
+  flex: 1;
+  height: 4px;
+  border-radius: 4px;
+  background: var(--line);
+}
+
+.progress-steps i.done {
+  background: var(--accent);
+}
+
+.progress-steps i.now {
+  background: var(--accent);
+  animation: progress-pulse 1.4s ease-in-out infinite;
+}
+
+.analysis-progress small {
+  color: var(--faint);
+  font-size: 12px;
+}
+
+@keyframes progress-in {
+  from {
+    opacity: 0;
+    transform: translateY(5px);
+  }
+}
+
+@keyframes progress-pulse {
+  50% {
+    opacity: .35;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .analysis-progress p,
+  .progress-steps i {
+    animation: none !important;
+  }
+}
+
+:root :is(.hero-copy h1, .section-heading h2, .final-cta h2, .legal-page h1) {
+  font-weight: var(--head-weight);
+}
+
+:root :is(.player-result, .analysis-entry, .auth-card, .linked-section, .risk-bands article, .example-report, .responsibility-note, .dashboard-library button) {
+  border-radius: var(--radius);
+}
+
+:root :is(.analysis-entry > button, .auth-submit, .act) {
+  border-radius: max(6px, calc(var(--radius) - 6px));
+}
+
+:root .report-experience > section {
+  border: 0;
+  background: none;
+  padding-inline: 0;
+}
+
+:root :is(.analysis-entry, .analysis-entry > button, .platform-toggle button, .act, .auth-submit) {
+  border-radius: 99px;
+}
