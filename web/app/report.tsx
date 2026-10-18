@@ -1,226 +1,35 @@
 'use client';
 
-import { type CSSProperties, useState } from 'react';
-import {
-  ActivitySquare,
-  ArrowDownToLine,
-  Ban,
-  Bookmark,
-  Check,
-  ChevronDown,
-  Copy,
-  ExternalLink,
-  Flag,
-} from 'lucide-react';
-import { Distribution, Hundred, day, gameURL, num, tone, word } from './parts';
+import { Bookmark, Share2 } from 'lucide-react';
+import { useState } from 'react';
+import { day, poolName, resultTone } from '../lib/format';
+import { outcome, type PoolReport, type Report } from '../lib/report';
+import { Evidence } from './evidence';
+import { PeerPanel } from './peer-panel';
+import { ReportIdentity } from './report-identity';
+import { ReportToSite } from './report-to-site';
+import { ScoreDistribution, ScoreRuler } from './score';
+import { ShareDialog } from './share-dialog';
+import { TooFewGames } from './too-few-games';
 
-export type Game = {
-  id: string;
-  date: string;
-  rating: number;
-  opponent_rating: number;
-  opponent: string;
-  score: number;
-  expected_score: number;
-  time_control: string;
-  median_seconds: number | null;
-  eligible_clock_moves: number;
-  url: string;
-};
-export type Report = {
-  username: string;
-  platform: string;
-  pool: string;
-  title?: string;
-  report_id?: string;
-  source_status: string;
-  source_observed_at: number;
-  status_observed_at: number;
-  feature_cutoff_at: number;
-  generated_at: number;
-  feature_version: string;
-  scoring: {
-    score: number | null;
-    score_interval_95?: number[];
-    state: string;
-    model_version: string | null;
-    reference_count: number;
-    rating_band?: number[];
-    reference_distribution?: {
-      counts: number[];
-      min: number;
-      max: number;
-      mean: number;
-      std: number;
-      margin: number;
-      z: number | null;
-    };
-  };
-  coverage: {
-    games: number;
-    clock_games: number;
-    eligible_clock_moves: number;
-    clock_fraction: number;
-    excluded_games: number;
-  };
-  pools?: {
-    pool: string;
-    selected: boolean;
-    score: number | null;
-    games: number;
-  }[];
-  reasons?: { feature: string; label: string; weight: number; group: string }[];
-  standout_game?: {
-    id: string;
-    url: string;
-    date: string;
-    opponent: string;
-    rating: number;
-    opponent_rating: number;
-    score: number;
-    time_control: string;
-    median_seconds: number | null;
-    moves: number;
-    deviation: number;
-    tags: string[];
-  } | null;
-  evidence: {
-    key: string;
-    title: string;
-    value: number | null;
-    unit: string;
-  }[];
-  games: Game[];
-  limitations: string[];
-};
-
-function summary(report: Report) {
-  const game = report.standout_game;
-  const rank = report.scoring.score;
-  return [
-    `${report.username}: rank ${rank === null ? 'none' : Math.round(rank)} of 100 against unmarked accounts of similar rating (Fairplay Lab, ${report.pool}).`,
-    (report.reasons || []).length
-      ? `Flagged for: ${(report.reasons || []).map((r) => r.label.toLowerCase()).join('; ')}.`
-      : '',
-    game
-      ? `Most unusual game vs ${game.opponent} (${game.opponent_rating}) on ${day(game.date)}, ${game.moves} timed moves, median ${num(game.median_seconds)}s${game.tags.length ? `: ${game.tags.join('; ').toLowerCase()}` : ''}.`
-      : '',
-    game ? gameURL(game.url) || '' : '',
-  ]
-    .filter(Boolean)
-    .join('\n');
-}
-
-function toClipboard(text: string, done: (ok: boolean) => void) {
-  navigator.clipboard
-    ?.writeText(text)
-    .then(() => done(true))
-    .catch(() => done(false));
-}
-
-function analysisLink(report: Report, url: string) {
-  return `/game?url=${encodeURIComponent(url)}&username=${encodeURIComponent(report.username)}`;
-}
-
-function Standout({
-  game,
-  report,
-}: {
-  game: NonNullable<Report['standout_game']>;
-  report: Report;
-}) {
-  const [copied, setCopied] = useState(false);
-  const link = gameURL(game.url);
-  const copy = () => {
-    toClipboard(summary(report), (ok) => {
-      if (!ok) return;
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1600);
-    });
-  };
-  return (
-    <div className="game">
-      <div className="game-main">
-        <b>
-          vs {game.opponent} ({game.opponent_rating})
-        </b>
-        <p>
-          {day(game.date)}, {game.time_control}, {game.moves} timed moves
-        </p>
-        {game.tags.length > 0 && (
-          <div className="tags">
-            {game.tags.map((tag) => (
-              <span key={tag}>{tag}</span>
-            ))}
-          </div>
-        )}
-      </div>
-      <div className="game-acts">
-        <button
-          type="button"
-          className="icon"
-          onClick={copy}
-          aria-label="Copy for a report"
-        >
-          {copied ? <Check size={16} /> : <Copy size={16} />}
-        </button>
-        <a
-          className="icon"
-          href={analysisLink(report, game.url)}
-          aria-label="Analyze this game move by move"
-        >
-          <ActivitySquare size={16} />
-        </a>
-        {link && (
-          <a
-            className="icon"
-            href={link}
-            target="_blank"
-            rel="noreferrer"
-            aria-label={`Open the game on ${report.platform}`}
-          >
-            <ExternalLink size={16} />
-          </a>
-        )}
-      </div>
-    </div>
-  );
-}
-
-function Actions({ report }: { report: Report }) {
-  const [copied, setCopied] = useState(false);
-  const name = encodeURIComponent(report.username);
-  const profile =
-    report.platform === 'lichess'
-      ? `https://lichess.org/@/${name}`
-      : `https://www.chess.com/member/${name}`;
-  const openProfile = () =>
-    window.open(profile, '_blank', 'noopener,noreferrer');
+function Result({ details, pool, score }: { details: PoolReport; pool: string; score: number }) {
+  const history = details.rating_history;
+  const distribution = details.scoring.reference_distribution;
   return (
     <>
-      <div className="actions">
-        <button
-          type="button"
-          className="act flag"
-          onClick={() => {
-            toClipboard(summary(report), (ok) => {
-              if (!ok) return;
-              setCopied(true);
-              setTimeout(() => setCopied(false), 1600);
-            });
-            openProfile();
-          }}
-        >
-          {copied ? <Check size={15} /> : <Flag size={15} />} Report
-        </button>
-        <button type="button" className="act" onClick={openProfile}>
-          <Ban size={15} /> Block
-        </button>
+      <div className="player-result-heading">
+        <div>
+          <h2 className="player-outcome">{outcome(details)}</h2>
+          <p>{resultTone(score) === 'mixed' ? 'Some patterns differ from similar players.' : 'Compared with players of similar rating.'}</p>
+        </div>
+        <p className="player-score"><strong>{Math.floor(score)}</strong><span>/ 100</span></p>
       </div>
-      <p className="act-note">
-        Both open their profile, where Chess.com keeps Report and Block. Report
-        copies the evidence above for the form.
+      <p className="coverage-line">
+        Based on {details.coverage.games} {poolName(pool)} games
+        {history.length > 1 && `, ${day(history[0].date)} – ${day(history[history.length - 1].date)}`}
       </p>
+      <ScoreRuler score={score} />
+      {distribution && <ScoreDistribution data={distribution} />}
     </>
   );
 }
@@ -229,242 +38,69 @@ export function PlayerReport({
   report,
   onSave,
   isSaved,
+  initialPool,
 }: {
   report: Report;
-  onSave: (r: Report) => void;
+  onSave: (report: Report) => void;
   isSaved: boolean;
+  initialPool?: string;
 }) {
-  const s = report.scoring,
-    c = report.coverage,
-    score = s.score;
-  const interval = s.score_interval_95;
-  const certain =
-    s.state === 'experimental' &&
-    score !== null &&
-    score >= 95 &&
-    (!interval || interval[0] >= 95);
-  const moveTime = report.evidence.find((e) => e.key === 'median_seconds');
-  const download = () => {
-    const blob = new Blob([JSON.stringify(report, null, 2)], {
-      type: 'application/json',
-    });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `fairplay-${report.username}.json`;
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-  };
+  const [sharing, setSharing] = useState(false);
+  const [pool, setPool] = useState(initialPool && report.pools[initialPool] ? initialPool : report.pool);
+  const pools = Object.keys(report.pools);
+  const details = report.pools[pool];
+  const { score, state } = details.scoring;
+  const { games, eligible_clock_moves: moves } = details.coverage;
   return (
-    <section style={{ '--verdict': tone(score) } as CSSProperties}>
-      <p className="who">
-        <b>{report.username}</b>
-        {report.title && <i>{report.title}</i>}
-        <i>to {day(report.feature_cutoff_at)}</i>
-      </p>
-      <div className="verdict">
-        <div className="figure">
-          {score === null ? (
-            <p className="word alone">{word(score, s.state)}</p>
-          ) : (
-            <>
-              <p className="value">
-                {Math.floor(score)}
-                <small>of 100</small>
-              </p>
-              <p className="word">{word(score, s.state)}</p>
-              <p className="caveat">
-                A rank against unmarked accounts, not proof of cheating.
-              </p>
-            </>
-          )}
-        </div>
-        {score !== null && <Hundred score={score} of="unmarked accounts" />}
-      </div>
-      {s.reference_distribution && (
-        <section className="block">
-          <h2>Against similar accounts</h2>
-          <Distribution
-            data={s.reference_distribution}
-            of="Unmarked accounts, same rating"
+    <section className="player-report" data-tone={resultTone(score)}>
+      <ReportIdentity report={report} />
+      {report.source_status === 'closed:fair_play_violations' && (
+        <p className="official-closure">
+          {report.platform} marks this account as closed for fair-play violations.
+        </p>
+      )}
+      <fieldset className="report-pool-switch">
+        <legend className="sr-only">Time control</legend>
+        {pools.map((name) => (
+          <label key={name}>
+            <input type="radio" name="report-pool" checked={pool === name} onChange={() => setPool(name)} />
+            <span>{poolName(name)}</span>
+          </label>
+        ))}
+      </fieldset>
+      <div className="player-result" aria-live="polite">
+        {score !== null ? (
+          <Result details={details} pool={pool} score={score} />
+        ) : state === 'insufficient_data' ? (
+          <TooFewGames
+            pool={pool}
+            games={games}
+            moves={moves}
+            other={pools.find((name) => name !== pool && report.pools[name].scoring.score !== null)}
+            onSwitch={setPool}
           />
-        </section>
+        ) : (
+          <h2 className="player-outcome">{outcome(details)}</h2>
+        )}
+      </div>
+      {report.rating_gap && (
+        <p className="rating-gap">
+          <strong>Rapid {report.rating_gap.rapid} · Blitz {report.rating_gap.blitz}</strong>{' '}
+          Much stronger at slower chess, over {report.rating_gap.rapid_games} rapid and {report.rating_gap.blitz_games} blitz games. Many honest players are too.
+        </p>
       )}
-      {(report.reasons || []).length > 0 && (
-        <section className="block">
-          <h2>What stood out</h2>
-          {report.reasons?.map((reason) => (
-            <p className="reason" key={reason.feature}>
-              {reason.label}
-              <span>
-                <i style={{ width: `${Math.max(6, reason.weight * 100)}%` }} />
-              </span>
-            </p>
-          ))}
-        </section>
-      )}
-      {certain && (
-        <section className="block">
-          {report.standout_game && (
-            <>
-              <h2>Most unusual game</h2>
-              <Standout game={report.standout_game} report={report} />
-            </>
-          )}
-          <Actions report={report} />
-        </section>
-      )}
-      <section className="block numbers">
-        <div>
-          <b>{c.games}</b>
-          <span>games</span>
-        </div>
-        <div>
-          <b>{num(moveTime?.value)}s</b>
-          <span>typical move</span>
-        </div>
-        <div>
-          <b>{Math.round(c.clock_fraction * 100)}%</b>
-          <span>clocks read</span>
-        </div>
-      </section>
-      <details className="more">
-        <summary>
-          Everything else <ChevronDown size={15} />
-        </summary>
-        <div className="sheet">
-          <div className="acts">
-            <button type="button" onClick={() => onSave(report)}>
-              <Bookmark size={14} /> {isSaved ? 'Saved' : 'Save'}
-            </button>
-            <button type="button" onClick={download}>
-              <ArrowDownToLine size={14} /> Export
-            </button>
-          </div>
-          <div>
-            <h3>Reading this</h3>
-            <p>
-              A classifier trained on accounts publicly closed for fair-play
-              violations scores this account, and that score is ranked against
-              separate unmarked accounts of similar rating. Unmarked accounts
-              are not verified clean, and ordinary players fill the whole 0–100
-              scale, so a high rank raises a question rather than settling one.
-            </p>
-            <p>
-              Each time control is modelled on its own. The report follows the
-              history this account supports best — {report.pool}, chosen by
-              games and usable clocks, never by which one scored higher.
-              {report.pools
-                ?.filter((p) => !p.selected && p.games > 0)
-                .map(
-                  (p) =>
-                    ` Its ${p.pool} history holds ${p.games} games${p.score === null ? ' and no rank of its own' : `, ranked ${Math.floor(p.score)}`}.`,
-                )}
-            </p>
-            <ul>
-              {report.limitations.map((limit) => (
-                <li key={limit}>{limit}</li>
-              ))}
-            </ul>
-          </div>
-          <div>
-            <h3>Receipt</h3>
-            <dl className="rows">
-              <div>
-                <dt>Account status</dt>
-                <dd>{report.source_status}</dd>
-              </div>
-              <div>
-                <dt>Status seen</dt>
-                <dd>{day(report.status_observed_at)}</dd>
-              </div>
-              <div>
-                <dt>Games before</dt>
-                <dd>{day(report.feature_cutoff_at)}</dd>
-              </div>
-              <div>
-                <dt>Oldest fetch</dt>
-                <dd>{day(report.source_observed_at)}</dd>
-              </div>
-              <div>
-                <dt>Model</dt>
-                <dd>{s.model_version || 'none active'}</dd>
-              </div>
-              <div>
-                <dt>Features</dt>
-                <dd>{report.feature_version}</dd>
-              </div>
-              <div>
-                <dt>Reference accounts</dt>
-                <dd>
-                  {s.reference_count || '—'}
-                  {s.rating_band ? `, rated ${s.rating_band.join('–')}` : ''}
-                </dd>
-              </div>
-              <div>
-                <dt>Excluded games</dt>
-                <dd>{c.excluded_games}</dd>
-              </div>
-            </dl>
-          </div>
-          <div>
-            <h3>Games</h3>
-            <div className="scroller">
-              <table className="table">
-                <thead>
-                  <tr>
-                    <th>Date</th>
-                    <th>Opponent</th>
-                    <th>Rating</th>
-                    <th>Control</th>
-                    <th>Result</th>
-                    <th>Move</th>
-                    <th>
-                      <span className="sr-only">Link</span>
-                    </th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {report.games.map((game) => (
-                    <tr key={game.id}>
-                      <td>{game.date.slice(0, 10)}</td>
-                      <td>{game.opponent}</td>
-                      <td>
-                        {game.rating}/{game.opponent_rating}
-                      </td>
-                      <td>{game.time_control}</td>
-                      <td
-                        className={
-                          game.score === 1
-                            ? 'win'
-                            : game.score === 0
-                              ? 'loss'
-                              : ''
-                        }
-                      >
-                        {game.score === 1
-                          ? 'win'
-                          : game.score === 0
-                            ? 'loss'
-                            : 'draw'}
-                      </td>
-                      <td>{num(game.median_seconds)}s</td>
-                      <td>
-                        <a
-                          href={analysisLink(report, game.url)}
-                          aria-label={`Analyze the game against ${game.opponent}`}
-                        >
-                          <ActivitySquare size={13} />
-                        </a>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        </div>
-      </details>
+      <PeerPanel reasons={details.reasons} />
+      {state !== 'insufficient_data' && <Evidence key={pool} games={details.rating_history} bins={details.histogram} />}
+      <div className="account-tools">
+        <button type="button" className="act" onClick={() => onSave(report)}>
+          <Bookmark size={15} /> {isSaved ? 'Saved' : 'Save'}
+        </button>
+        <button type="button" className="act primary" onClick={() => setSharing(true)}>
+          <Share2 size={15} /> Share
+        </button>
+        {score !== null && <ReportToSite key={pool} report={report} pool={pool} />}
+      </div>
+      {sharing && <ShareDialog report={report} pool={pool} close={() => setSharing(false)} />}
     </section>
   );
 }

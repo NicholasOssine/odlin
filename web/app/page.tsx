@@ -10,7 +10,8 @@ import {
 } from 'react';
 import { Search } from 'lucide-react';
 import { Bar, fetchJob, runJob } from './parts';
-import { PlayerReport, type Report } from './report';
+import { PlayerReport } from './report';
+import type { Report } from '@/lib/report';
 
 type Saved = { id: string; username: string; platform?: string };
 type Platform = 'chess.com' | 'lichess';
@@ -94,8 +95,6 @@ export default function Home() {
       return {
         username: result.username,
         platform: result.platform,
-        score: result.scoring.score,
-        state: result.scoring.state,
         pool: result.pool,
         report_id: result.report_id,
       };
