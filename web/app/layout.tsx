@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import '@fontsource-variable/manrope';
 import './globals.css';
 import './home.css';
+import './report.css';
 
 export const metadata: Metadata = {
   title: 'Odlin - Chess fair-play analysis',
