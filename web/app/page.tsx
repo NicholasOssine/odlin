@@ -1,269 +1,138 @@
 'use client';
 
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  useSyncExternalStore,
-} from 'react';
-import { Search } from 'lucide-react';
-import { Bar, fetchJob, runJob } from './parts';
+import { ShieldCheck } from 'lucide-react';
+import Link from 'next/link';
+import { useCallback, useEffect, useState } from 'react';
+import { apiRequest } from '../lib/api';
+import { fetchJob } from '../lib/jobs';
+import type { Report } from '../lib/report';
+import { CONTACT_EMAIL } from '../lib/site';
+import { currentUser, type User } from '../lib/user';
+import { AnalyzeForm, platformOf, type FormState, type Platform } from './analyze-form';
+import { Bar } from './bar';
+import { Dashboard, type Saved } from './dashboard';
+import { Landing } from './landing';
 import { PlayerReport } from './report';
-import type { Report } from '@/lib/report';
-
-type Saved = { id: string; username: string; platform?: string };
-type Platform = 'chess.com' | 'lichess';
-
-function subscribeSaved(notify: () => void) {
-  window.addEventListener('storage', notify);
-  window.addEventListener('fairplay-saved', notify);
-  return () => {
-    window.removeEventListener('storage', notify);
-    window.removeEventListener('fairplay-saved', notify);
-  };
-}
-function savedSnapshot() {
-  try {
-    return localStorage.getItem('fairplay-reports') || '[]';
-  } catch {
-    return '[]';
-  }
-}
-function serverSnapshot() {
-  return '[]';
-}
-
-function platformOf(value: string, fallback: Platform): Platform {
-  const text = value.toLowerCase();
-  if (text.includes('lichess.org')) return 'lichess';
-  if (text.includes('chess.com')) return 'chess.com';
-  return fallback;
-}
+import { ScanAllowance, ScanToast } from './scan-status';
+import { useAnalysis } from './use-analysis';
+import { useScanUsage } from './use-scan-usage';
 
 export default function Home() {
   const [username, setUsername] = useState('');
   const [platform, setPlatform] = useState<Platform>('chess.com');
   const [report, setReport] = useState<Report | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  const [message, setMessage] = useState('');
-  const savedRaw = useSyncExternalStore(
-    subscribeSaved,
-    savedSnapshot,
-    serverSnapshot,
-  );
-  const saved = useMemo<Saved[]>(() => {
-    try {
-      const values = JSON.parse(savedRaw);
-      return Array.isArray(values)
-        ? values
-            .filter(
-              (x: Saved) =>
-                typeof x?.id === 'string' &&
-                /^[a-f0-9]{32}$/.test(x.id) &&
-                typeof x.username === 'string',
-            )
-            .map((x: Saved) => ({ id: x.id, username: x.username }))
-            .slice(0, 8)
-        : [];
-    } catch {
-      return [];
-    }
-  }, [savedRaw]);
-  const controller = useRef<AbortController | null>(null);
-  const analyze = useCallback(async (name: string, where: Platform) => {
-    if (!name.trim()) throw new Error('Enter a username.');
-    controller.current?.abort();
-    const current = new AbortController();
-    controller.current = current;
-    setBusy(true);
-    setError('');
+  const [initialPool, setInitialPool] = useState<string>();
+  const [user, setUser] = useState<User | null | undefined>(undefined);
+  const [sessionError, setSessionError] = useState('');
+  const [saved, setSaved] = useState<Saved[]>([]);
+  const { usage, refresh } = useScanUsage();
+  const { analyze, busy, loadingIndex, error, setError, suggestions } = useAnalysis(setReport);
+
+  const search = (name: string) => {
+    const where = platformOf(name, platform);
     setReport(null);
+    setInitialPool(undefined);
     setUsername(name);
     setPlatform(where);
-    setMessage(`Reading ${name}`);
-    try {
-      const result = await runJob<Report>(
-        '/api/analyses',
-        { username: name, platform: where },
-        current.signal,
-      );
-      setReport(result);
-      setMessage(`${name} ready`);
-      return {
-        username: result.username,
-        platform: result.platform,
-        pool: result.pool,
-        report_id: result.report_id,
-      };
-    } catch (e) {
-      if (current.signal.aborted) return null;
-      setError(
-        e instanceof Error ? e.message : 'The local service did not answer.',
-      );
-      throw e;
-    } finally {
-      if (controller.current === current) setBusy(false);
-    }
-  }, []);
-  const open = useCallback((id: string) => {
-    void fetchJob<Report>(`/api/analyses/${id}`)
+    void analyze(name, where);
+  };
+  const show = useCallback((reading: Promise<Report>) => {
+    void reading
       .then((result) => {
         setReport(result);
         setUsername(result.username);
+        setPlatform(result.platform === 'lichess' ? 'lichess' : 'chess.com');
         setError('');
       })
-      .catch((e: Error) => setError(e.message));
+      .catch((reason: Error) => setError(reason.message));
+  }, [setError]);
+  const openSaved = (id: string) =>
+    show(apiRequest<{ report: Report }>(`/api/me/reports/${id}`).then((value) => value.report));
+  const loadSession = useCallback(() => {
+    setSessionError('');
+    void currentUser()
+      .then(async (next) => {
+        setUser(next);
+        if (next) setSaved((await apiRequest<{ reports: Saved[] }>('/api/me/reports')).reports);
+      })
+      .catch((reason: Error) => setSessionError(reason.message));
   }, []);
+
   useEffect(() => {
-    const id = new URLSearchParams(location.search).get('report');
-    if (id && /^[a-f0-9]{32}$/.test(id)) open(id);
-    return () => controller.current?.abort();
-  }, [open]);
+    loadSession();
+  }, [loadSession]);
   useEffect(() => {
-    const context = (
-      document as Document & {
-        modelContext?: {
-          registerTool: (tool: object, options: object) => void | Promise<void>;
-        };
-      }
-    ).modelContext;
-    if (!context?.registerTool) return;
-    const life = new AbortController();
-    try {
-      Promise.resolve(
-        context.registerTool(
-          {
-            name: 'analyze_player_history',
-            description:
-              'Fetch completed Chess.com or Lichess history and display a local report; may return no rank if evidence or a trained model is unavailable.',
-            inputSchema: {
-              type: 'object',
-              properties: {
-                username: { type: 'string' },
-                platform: { type: 'string', enum: ['chess.com', 'lichess'] },
-              },
-              required: ['username'],
-              additionalProperties: false,
-            },
-            annotations: { readOnlyHint: false, untrustedContentHint: true },
-            execute: async (input: unknown) => {
-              const value = input as { username?: unknown; platform?: unknown };
-              if (typeof value?.username !== 'string')
-                throw new Error('username is required');
-              const where =
-                value.platform === 'lichess' ? 'lichess' : 'chess.com';
-              return analyze(value.username, platformOf(value.username, where));
-            },
-          },
-          { signal: life.signal },
-        ),
-      ).catch(() => {});
-    } catch {}
-    return () => life.abort();
-  }, [analyze]);
-  const save = (r: Report) => {
-    if (!r.report_id) return;
-    const entries = [
-      { id: r.report_id, username: r.username, platform: r.platform },
-      ...saved.filter((s) => s.id !== r.report_id),
-    ].slice(0, 8);
-    try {
-      localStorage.setItem('fairplay-reports', JSON.stringify(entries));
-      window.dispatchEvent(new Event('fairplay-saved'));
-    } catch {
-      setError('Browser storage is unavailable. Export keeps a copy instead.');
+    const timer = setTimeout(() => void refresh(), busy ? 700 : 0);
+    return () => clearTimeout(timer);
+  }, [busy, refresh]);
+  useEffect(() => {
+    if (!report) return;
+    const url = new URL(location.href);
+    if (url.searchParams.get('report') === report.report_id) return;
+    url.search = new URLSearchParams({ report: report.report_id }).toString();
+    history.replaceState(history.state, '', url);
+  }, [report]);
+  useEffect(() => {
+    const params = new URLSearchParams(location.search);
+    const id = params.get('report');
+    const player = params.get('player');
+    if (player && player.length <= 150) {
+      setUsername(player);
+      setPlatform(platformOf(player, params.get('platform') === 'lichess' ? 'lichess' : 'chess.com'));
     }
+    if (id && /^[a-f0-9]{32}$/.test(id)) {
+      setInitialPool(params.get('pool') ?? undefined);
+      show(fetchJob<Report>(`/api/analyses/${id}`));
+    }
+  }, [show]);
+
+  const save = ({ report_id: id, username: name, platform: where }: Report) => {
+    if (!user) {
+      location.href = `/login?next=${encodeURIComponent(`/?report=${id}`)}`;
+      return;
+    }
+    void apiRequest(`/api/me/reports/${id}`, { method: 'POST' })
+      .then(() => setSaved([{ id, username: name, platform: where }, ...saved.filter((entry) => entry.id !== id)].slice(0, 8)))
+      .catch((reason: Error) => setError(reason.message));
   };
-  const resting = !report && !busy;
-  const chosen = platformOf(username, platform);
+
+  const form: FormState = { username, setUsername, platform, setPlatform, busy, onAnalyze: () => search(username) };
+  const progress = { form, loadingIndex, error, suggestions, onSuggestion: search };
   return (
-    <main className="shell">
-      <Bar here="account" />
-      <div className={resting ? 'opening' : undefined}>
-        <form
-          className="find"
-          onSubmit={(event) => {
-            event.preventDefault();
-            void analyze(username, chosen).catch(() => {});
-          }}
-        >
-          <label className="find-input">
-            <span className="sr-only">Username</span>
-            <Search size={17} />
-            <input
-              value={username}
-              onChange={(event) => setUsername(event.target.value)}
-              placeholder="Username or profile link"
-              autoComplete="off"
-              required
-              disabled={busy}
-            />
-          </label>
-          <fieldset className="where">
-            <legend className="sr-only">Platform</legend>
-            {(['chess.com', 'lichess'] as Platform[]).map((option) => (
-              <button
-                key={option}
-                type="button"
-                className={chosen === option ? 'on' : undefined}
-                aria-pressed={chosen === option}
-                onClick={() => setPlatform(option)}
-              >
-                {option}
-              </button>
-            ))}
-          </fieldset>
-          <button type="submit" disabled={busy}>
-            {busy ? 'Reading' : 'Check'}
-          </button>
-        </form>
-        {resting && saved.length > 0 && (
-          <nav className="recent" aria-label="Saved accounts">
-            {saved.map((entry) => (
-              <button
-                key={entry.id}
-                type="button"
-                onClick={() => open(entry.id)}
-              >
-                {entry.username}
-              </button>
-            ))}
-            <button
-              type="button"
-              onClick={() => {
-                localStorage.removeItem('fairplay-reports');
-                window.dispatchEvent(new Event('fairplay-saved'));
-              }}
-            >
-              Clear
-            </button>
-          </nav>
-        )}
-        {error && <p className="notice">{error}</p>}
-      </div>
-      <output className="sr-only" aria-live="polite">
-        {message}
-      </output>
-      {busy && (
-        <div className="waiting" aria-hidden="true">
-          <i />
-          <i />
-          <i />
-          <i />
+    <main className={report && !busy ? 'shell report-shell' : 'site-shell'}>
+      <Bar here="analysis" session={user} onHome={() => { setReport(null); setError(''); }} />
+      {user === undefined ? (
+        <section className="analysis-dashboard" aria-live="polite">
+          {sessionError ? (
+            <p>{sessionError} <button type="button" onClick={loadSession}>Retry</button></p>
+          ) : <p>Loading analysis…</p>}
+        </section>
+      ) : report && !busy ? (
+        <div className="report-experience">
+          <div className="report-search" id="analyze">
+            <AnalyzeForm {...form} variant="compact" />
+          </div>
+          <ScanAllowance usage={usage} />
+          {error && <p role="alert">{error}</p>}
+          <PlayerReport
+            key={report.report_id}
+            report={report}
+            initialPool={initialPool}
+            onSave={save}
+            isSaved={saved.some((entry) => entry.id === report.report_id)}
+          />
+          <p className="report-method">
+            <ShieldCheck size={15} /> Treat this score as statistical context,
+            never proof. <Link href="/about#score">How the score works</Link>
+            {CONTACT_EMAIL && <>{' · '}<a href={`mailto:${CONTACT_EMAIL}?subject=Question about a report`}>Question this report</a></>}
+          </p>
         </div>
+      ) : user ? (
+        <Dashboard {...progress} usage={usage} saved={saved} open={openSaved} />
+      ) : (
+        <Landing {...progress} />
       )}
-      {report && !busy && (
-        <PlayerReport
-          key={report.report_id}
-          report={report}
-          onSave={save}
-          isSaved={saved.some((entry) => entry.id === report.report_id)}
-        />
-      )}
-      <p className="foot">Public games only, from Chess.com and Lichess.</p>
+      <ScanToast usage={usage} busy={busy} />
     </main>
   );
 }
