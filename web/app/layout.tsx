@@ -3,6 +3,7 @@ import '@fontsource-variable/manrope';
 import './globals.css';
 import './home.css';
 import './report.css';
+import './account.css';
 
 export const metadata: Metadata = {
   title: 'Odlin - Chess fair-play analysis',

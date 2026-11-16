@@ -1,0 +1,185 @@
+.auth-shell {
+  max-width: 860px;
+}
+
+.auth-card {
+  width: min(430px, 100%);
+  margin: 9vh auto 0;
+  padding: 28px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+}
+
+.auth-card h1,
+.account-page h1 {
+  margin: 8px 0 6px;
+  font-family: var(--display);
+  font-size: 30px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+
+.auth-card > p,
+.account-email {
+  color: var(--dim);
+  font-size: 14px;
+}
+
+.auth-card form {
+  display: grid;
+  gap: 15px;
+  margin-top: 24px;
+}
+
+.auth-card label {
+  display: grid;
+  gap: 6px;
+  color: var(--dim);
+  font-size: 13px;
+}
+
+.auth-card label small {
+  color: var(--faint);
+}
+
+.auth-card input {
+  width: 100%;
+  height: 46px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  background: var(--bg);
+}
+
+.auth-submit {
+  height: 46px;
+  margin-top: 4px;
+  border: 1px solid color-mix(in srgb, var(--focus) 50%, var(--line));
+  border-radius: 3px;
+  font-weight: 600;
+}
+
+.password-field {
+  display: grid;
+  gap: 6px;
+}
+
+.password-field small {
+  color: var(--faint);
+}
+
+.password-input {
+  position: relative;
+}
+
+.password-input input {
+  padding-inline-end: 50px;
+}
+
+.password-input input::-ms-reveal {
+  display: none;
+}
+
+.password-input button {
+  position: absolute;
+  inset: 1px 1px 1px auto;
+  width: 44px;
+  display: grid;
+  place-items: center;
+  color: var(--dim);
+  border-radius: 3px;
+}
+
+.password-input button:hover {
+  color: var(--text);
+}
+
+.password-input button:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -3px;
+}
+
+.auth-submit:disabled {
+  color: var(--faint);
+}
+
+.auth-error {
+  color: var(--high);
+  font-size: 13px;
+}
+
+.auth-switch {
+  margin-top: 20px !important;
+  text-align: center;
+}
+
+.auth-switch a {
+  color: var(--text);
+}
+
+.account-page {
+  padding-top: 54px;
+}
+
+.account-message {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 18px;
+  color: var(--good);
+  font-size: 13px;
+}
+
+.linked-section {
+  margin-top: 24px;
+  border-top: 1px solid var(--line);
+}
+
+.provider-list {
+  display: grid;
+  gap: 10px;
+}
+
+.provider-list article {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  background: var(--panel);
+}
+
+.provider-name {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.provider-name > span:last-child {
+  display: grid;
+}
+
+.provider-name b {
+  text-transform: capitalize;
+}
+
+.provider-name small {
+  color: var(--faint);
+}
+
+.provider-mark {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  background: var(--raised);
+  font-size: 20px;
+}
+
+.logout {
+  color: var(--dim);
+}
