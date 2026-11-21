@@ -265,3 +265,117 @@
 .mode-preview.system {
   background: linear-gradient(to right, #ededed 50%, #171717 50%);
 }
+
+@media (max-width: 520px) {
+  .theme-choices {
+    grid-template-columns: 1fr;
+  }
+}
+
+.account-exit {
+  margin-top: 32px;
+  padding-top: 24px;
+  border-top: 1px solid var(--line);
+}
+
+@media (max-width: 660px) {
+  .provider-list article {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+}
+
+.auth-card,
+.linked-section {
+  border-radius: 10px;
+}
+
+.auth-submit {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--on-accent, #11150e);
+}
+
+.password-input button {
+  border: 0;
+  background: transparent;
+}
+
+.password-input button:hover {
+  background: var(--raised);
+}
+
+:root .linked-section {
+  border: 0;
+  background: none;
+  box-shadow: none;
+  padding-inline: 0;
+}
+
+.linked-section .provider-list > article {
+  border-radius: 14px;
+}
+
+.google-button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 44px;
+  margin: 18px 0 4px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--card);
+  color: var(--text);
+  font: inherit;
+  font-weight: 600;
+  text-decoration: none;
+  transition: border-color .15s, background .15s;
+}
+
+.google-button:hover {
+  border-color: color-mix(in srgb, var(--text) 35%, transparent);
+}
+
+.auth-divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 14px 0 2px;
+  color: var(--muted);
+  font-size: .8rem;
+}
+
+.auth-divider::before,
+.auth-divider::after {
+  height: 1px;
+  flex: 1;
+  background: var(--line);
+  content: '';
+}
+
+.auth-forgot {
+  justify-self: end;
+  align-self: flex-end;
+  font-size: 13px;
+  color: var(--dim);
+}
+
+.auth-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.auth-continue {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  margin-top: 18px;
+  text-decoration: none;
+}
