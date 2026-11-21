@@ -379,3 +379,95 @@
   margin-top: 18px;
   text-decoration: none;
 }
+
+.limit-dialog {
+  position: relative;
+  width: min(420px, calc(100vw - 32px));
+  margin: auto;
+  padding: 28px 24px 22px;
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  background: var(--panel);
+  color: var(--text);
+  text-align: center;
+}
+
+.limit-dialog::backdrop {
+  background: rgb(0 0 0 / .55);
+}
+
+.limit-dialog h2 {
+  margin: 0 0 10px;
+  font-size: 21px;
+}
+
+.limit-dialog p {
+  margin: 0;
+  color: var(--dim);
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+.limit-dialog strong {
+  color: var(--text);
+}
+
+.limit-dialog .dialog-close {
+  position: absolute;
+  top: 10px;
+  right: 12px;
+  width: 32px;
+  height: 32px;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--dim);
+  font-size: 22px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.limit-dialog .dialog-close:hover {
+  background: var(--raised);
+  color: var(--text);
+}
+
+.limit-actions {
+  display: grid;
+  gap: 8px;
+  margin: 20px 0 14px;
+}
+
+.limit-actions a {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  border: 1px solid var(--line);
+  border-radius: 99px;
+  color: var(--text);
+  font-size: 15px;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.limit-actions .limit-primary {
+  border-color: var(--text);
+  background: var(--text);
+  color: var(--panel);
+}
+
+.limit-actions a:hover {
+  opacity: .88;
+}
+
+.limit-dialog .limit-note {
+  color: var(--faint);
+  font-size: 12.5px;
+}
+
+:root :is(.player-result, .auth-card, .risk-bands article, .example-report) {
+  background: var(--card);
+  backdrop-filter: blur(22px);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 9%), 0 30px 80px -44px #000;
+}
