@@ -4,7 +4,9 @@ import './globals.css';
 import './home.css';
 import './report.css';
 import './account.css';
+import './pages.css';
 import { ScanLimitDialog } from './scan-limit-dialog';
+import { SiteFooter } from './site-footer';
 
 export const metadata: Metadata = {
   title: 'Odlin - Chess fair-play analysis',
@@ -30,6 +32,7 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
       <body>
         <script dangerouslySetInnerHTML={{ __html: theme }} />
         {children}
+        <SiteFooter />
         <ScanLimitDialog />
       </body>
     </html>
