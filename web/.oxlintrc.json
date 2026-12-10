@@ -18,8 +18,12 @@
     "browser": true,
     "node": true
   },
+  "options": {
+    "typeAware": true,
+    "typeCheck": true
+  },
   "ignorePatterns": [
-    ".next/**",
+    ".vinext/**",
     "dist/**"
   ],
   "rules": {

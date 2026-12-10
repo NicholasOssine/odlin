@@ -9,5 +9,3 @@ node_modules/
 web/dist/
 web/.vinext/
 web/next-env.d.ts
-web/.next/
-web/*.tsbuildinfo

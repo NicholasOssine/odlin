@@ -7,24 +7,29 @@
     "node": ">=22.13.0"
   },
   "scripts": {
-    "dev": "next dev --hostname 127.0.0.1 --port 3000",
-    "build": "next build --webpack",
-    "start": "next start --hostname 127.0.0.1 --port 3000",
+    "dev": "vinext dev",
+    "build": "vinext build",
+    "start": "vinext start",
     "typecheck": "tsc --noEmit",
-    "lint": "oxlint app lib next.config.ts"
+    "lint": "oxlint app lib vite.config.ts"
   },
   "dependencies": {
-    "@fontsource-variable/manrope": "^5.0.0",
-    "lucide-react": "0.x",
-    "next": "^16.0.0",
-    "react": "^19.2.0",
-    "react-dom": "^19.2.0"
+    "@fontsource-variable/manrope": "^5.3.2",
+    "lucide-react": "1.31.0",
+    "react": "19.2.8",
+    "react-dom": "19.2.8",
+    "react-server-dom-webpack": "19.2.8",
+    "vinext": "1.0.0-beta.9"
   },
   "devDependencies": {
-    "@types/node": "^22.0.0",
-    "@types/react": "^19.0.0",
-    "@types/react-dom": "^19.0.0",
-    "oxlint": "^1.0.0",
-    "typescript": "~5.9.0"
+    "@types/node": "22.19.19",
+    "@types/react": "19.2.14",
+    "@types/react-dom": "19.2.3",
+    "@vitejs/plugin-react": "6.0.2",
+    "@vitejs/plugin-rsc": "0.5.34",
+    "oxlint": "1.76.0",
+    "oxlint-tsgolint": "7.0.2001",
+    "typescript": "5.9.3",
+    "vite": "8.2.2"
   }
 }

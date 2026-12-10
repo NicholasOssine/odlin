@@ -14,6 +14,7 @@ const contexts = new Map();
 const following = new Set();
 
 const slot = (tab) => `tab:${tab}`;
+const contextSlot = (tab) => `context:${tab}`;
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function fetchJSON(path, options) {
@@ -178,22 +179,22 @@ async function assess(tab, pairing, options = {}) {
 
 chrome.runtime.onMessage.addListener((message, sender) => {
   const tab = sender.tab?.id;
-  if (
-    message?.type === 'pairing' &&
-    tab !== undefined &&
-    PLATFORMS.includes(message.platform) &&
-    NAME.test(message.username || '')
-  ) {
-    void assess(tab, {
-      platform: message.platform,
-      username: message.username,
+  if (message?.type === 'pairing' && tab !== undefined && PLATFORMS.includes(message.platform) && NAME.test(message.username || '')) {
+    void assess(tab, message, { kind: 'game' });
+  } else if (message?.type === 'pageContext' && tab !== undefined && PLATFORMS.includes(message.context?.platform)) {
+    const context = message.context;
+    contexts.set(tab, context);
+    chrome.storage.session.set({ [contextSlot(tab)]: context }).catch(() => {});
+    void readSwitches().then(() => {
+      paintContext(tab, context, enabledFor(context));
+      if (context.kind === 'profile' && !paused.profile && NAME.test(context.player?.username || '')) void assess(tab, context.player, { kind: 'profile' });
     });
-  } else if (
-    message?.type === 'resume' &&
-    !sender.tab &&
-    Number.isInteger(message.tab)
-  ) {
+  } else if (message?.type === 'analyzeProfile' && tab !== undefined && PLATFORMS.includes(message.player?.platform) && NAME.test(message.player?.username || '')) {
+    void assess(tab, message.player, { kind: 'profile', manual: true });
+  } else if (message?.type === 'resume' && !sender.tab && Number.isInteger(message.tab)) {
     void resume(message.tab);
+  } else if (message?.type === 'paintContext' && !sender.tab && Number.isInteger(message.tab)) {
+    paintContext(message.tab, message.context, message.enabled !== false);
   }
 });
 
