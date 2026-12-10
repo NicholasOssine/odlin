@@ -1,4 +1,3 @@
-importScripts('verdict.js', 'pairing.js');
 importScripts('verdict.js', 'pairing.js', 'icon.js');
 
 const API = OdlinVerdict.API_URL;
@@ -200,19 +199,34 @@ chrome.runtime.onMessage.addListener((message, sender) => {
 
 chrome.runtime.onInstalled.addListener(async ({ reason }) => {
   if (reason !== 'install' && reason !== 'update') return;
-  const tabs = await chrome.tabs.query({
-    url: chrome.runtime.getManifest().content_scripts[0].matches,
-  });
-  for (const tab of tabs)
-    chrome.scripting
-      .executeScript({
-        target: { tabId: tab.id },
-        files: ['pairing.js', 'content.js'],
-      })
-      .catch(() => {});
+  for (const scripts of chrome.runtime.getManifest().content_scripts) {
+    const tabs = await chrome.tabs.query({ url: scripts.matches });
+    for (const tab of tabs) chrome.scripting.executeScript({ target: { tabId: tab.id }, files: scripts.js }).catch(() => {});
+  }
 });
 
 chrome.tabs.onRemoved.addListener((tab) => {
   shown.delete(tab);
+  contexts.delete(tab);
   chrome.storage.session.remove(slot(tab)).catch(() => {});
+  chrome.storage.session.remove(contextSlot(tab)).catch(() => {});
+});
+
+function platformFromURL(value) {
+  try {
+    const host = new URL(value).hostname.replace(/^www\./, '');
+    return host === 'chess.com' ? 'chess.com' : host === 'lichess.org' ? 'lichess' : null;
+  } catch { return null; }
+}
+
+chrome.tabs.onUpdated.addListener((tab, change) => {
+  if (!change.url) return;
+  const platform = platformFromURL(change.url);
+  const board = platform && OdlinPairing.boardPath(platform, new URL(change.url).pathname);
+  const context = platform ? { kind: board ? 'game' : 'idle', platform } : null;
+  contexts.set(tab, context);
+  chrome.storage.session.set({ [contextSlot(tab)]: context }).catch(() => {});
+  void restore(tab)
+    .then(readSwitches)
+    .then(() => paintContext(tab, context, enabledFor(context)));
 });
