@@ -1,7 +1,115 @@
 const API = 'http://127.0.0.1:8000/api';
 const $ = (id) => document.getElementById(id);
+const { tone, word } = OdlinVerdict;
 const { tone, word, summarize } = OdlinVerdict;
 const SITE = { 'chess.com': 'Chess.com', lichess: 'Lichess' };
+const STAGES = [
+  'Fetching account history…',
+  'Loading recent games…',
+  'Comparing with similar players…',
+];
+let tab = null;
+let context = null;
+let entry = null;
+let stageTimer = 0;
+let stageIndex = 0;
+const MARK_STATES = ['state-idle', 'state-detected', 'state-analyzing', 'state-complete'];
+
+function sendRuntime(message) {
+  try {
+    const request = chrome.runtime.sendMessage(message);
+    request?.catch?.(() => {});
+} catch {}
+}
+
+function platformFromURL(url) {
+  try {
+    const host = new URL(url).hostname.replace(/^www\./, '');
+    return host === 'chess.com' ? 'chess.com' : host === 'lichess.org' ? 'lichess' : null;
+  } catch { return null; }
+}
+
+function fallbackContext(url, platform) {
+  if (!platform) return null;
+  try {
+    const path = new URL(url).pathname;
+    const profile = platform === 'chess.com'
+      ? /^\/member\/([A-Za-z0-9_-]{2,50})(?:\/|$)/i.exec(path)
+      : /^\/@\/([A-Za-z0-9_-]{2,50})(?:\/|$)/i.exec(path);
+    if (profile) return { kind: 'profile', platform, player: { platform, username: profile[1] } };
+    const game = OdlinPairing.boardPath(platform, path);
+    return { kind: game ? 'game' : 'idle', platform };
+  } catch { return { kind: 'idle', platform }; }
+}
+
+function currentEntry() {
+  if (!entry || !context) return null;
+  if (context.kind === 'profile') {
+    return entry.username?.toLowerCase() === context.player?.username?.toLowerCase() ? entry : null;
+  }
+  return context.kind === 'game' && entry.origin !== 'profile' ? entry : null;
+}
+
+function setPlayer(player) {
+  const username = player.username || 'Unknown player';
+  $('name').textContent = username;
+  $('initial').textContent = username.slice(0, 1).toUpperCase();
+  const avatar = player.avatar;
+  $('avatar').hidden = !avatar;
+  if (avatar) $('avatar').src = avatar;
+  $('title').hidden = !player.title;
+  $('title').textContent = player.title || '';
+  const strength = [player.rating, player.pool && titleCase(player.pool)].filter(Boolean).join(' ');
+  $('playerMeta').textContent = [SITE[player.platform], strength].filter(Boolean).join(' · ');
+}
+
+const titleCase = (value) => value[0].toUpperCase() + value.slice(1);
+
+function showOnly(id) {
+  $('contextState').hidden = id !== 'contextState';
+  $('analysis').hidden = id === 'contextState';
+  $('pending').hidden = id !== 'pending';
+  $('result').hidden = id !== 'result';
+  $('failure').hidden = id !== 'failure';
+}
+
+function setMarkState(state) {
+  const className = `state-${state}`;
+  for (const mark of document.querySelectorAll('.brand-mark')) {
+    mark.classList.remove(...MARK_STATES);
+    mark.classList.add(className);
+  }
+}
+
+function setContextState(heading, copy, supported, detected = '') {
+  showOnly('contextState');
+  setMarkState(supported ? 'detected' : 'idle');
+  $('contextHeading').textContent = heading;
+  $('contextCopy').textContent = copy;
+  $('detectedSite').textContent = detected;
+  
+}
+
+function startStages() {
+  if (stageTimer) return;
+  stageIndex = 0;
+  $('stageText').textContent = STAGES[stageIndex];
+  stageTimer = setInterval(() => {
+    const stage = $('stageText');
+    stage.classList.add('fade');
+    setTimeout(() => {
+      stageIndex = Math.min(stageIndex + 1, STAGES.length - 1);
+      $('stageText').textContent = STAGES[stageIndex];
+      stage.classList.remove('fade');
+    }, 150);
+    if (stageIndex === STAGES.length - 1) stopStages();
+  }, 1800);
+}
+
+function stopStages() {
+  clearInterval(stageTimer);
+  stageTimer = 0;
+}
 let generation = 0;
 let paired = null;
 let looked = null;
