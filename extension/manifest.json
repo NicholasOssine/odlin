@@ -1,16 +1,24 @@
 {
   "manifest_version": 3,
   "name": "Odlin — opponent check",
-  "version": "0.2.0",
-  "description": "Checks the public history of the opponent you are paired with through Odlin. Reads names only, never moves.",
-  "permissions": ["activeTab", "storage", "scripting"],
+  "version": "1.0.0",
+  "description": "Checks the public history of the opponent you are paired with through Odlin. Reads names and the clock, never moves.",
+  "permissions": [
+    "activeTab",
+    "storage",
+    "scripting"
+  ],
   "host_permissions": [
     "http://127.0.0.1:8000/*",
     "https://www.chess.com/*",
     "https://chess.com/*",
-    "https://lichess.org/*"
+    "https://lichess.org/*",
+    "http://127.0.0.1:3000/*",
+    "http://localhost:3000/*"
   ],
-  "background": { "service_worker": "background.js" },
+  "background": {
+    "service_worker": "background.js"
+  },
   "content_scripts": [
     {
       "matches": [
@@ -18,11 +26,40 @@
         "https://chess.com/*",
         "https://lichess.org/*"
       ],
-      "js": ["pairing.js", "content.js"],
+      "js": [
+        "verdict.js",
+        "pairing.js",
+        "report-form.js",
+        "control.js",
+        "content.js"
+      ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "http://127.0.0.1/*",
+        "http://localhost/*"
+      ],
+      "js": [
+        "bridge.js"
+      ],
       "run_at": "document_idle"
     }
   ],
-  "action": { "default_popup": "popup.html", "default_title": "Odlin" },
+  "icons": {
+    "16": "icons/mark-16.png",
+    "32": "icons/mark-32.png",
+    "48": "icons/mark-48.png",
+    "128": "icons/mark-128.png"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Odlin",
+    "default_icon": {
+      "16": "icons/mark-16.png",
+      "32": "icons/mark-32.png"
+    }
+  },
   "content_security_policy": {
     "extension_pages": "script-src 'self'; object-src 'none'; connect-src http://127.0.0.1:8000"
   }
