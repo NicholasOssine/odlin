@@ -1,7 +1,5 @@
-const API = 'http://127.0.0.1:8000/api';
 const $ = (id) => document.getElementById(id);
-const { tone, word } = OdlinVerdict;
-const { tone, word, summarize } = OdlinVerdict;
+const { tone, word, measurement, SITE_URL } = OdlinVerdict;
 const SITE = { 'chess.com': 'Chess.com', lichess: 'Lichess' };
 const STAGES = [
   'Fetching account history…',
@@ -110,182 +108,148 @@ function stopStages() {
   clearInterval(stageTimer);
   stageTimer = 0;
 }
-let generation = 0;
-let paired = null;
-let looked = null;
-let looking = false;
 
-async function fetchJSON(path, options) {
-  const response = await fetch(API + path, options);
-  const data = await response.json();
-  if (!response.ok)
-    throw new Error(
-      typeof data.detail === 'string'
-        ? data.detail
-        : 'Local service request failed.',
-    );
-  return data;
+function renderResult(item) {
+  showOnly('result');
+  setMarkState('complete');
+  stopStages();
+  const score = item.score;
+  const scored = score !== null;
+  $('result').dataset.tone = tone(score);
+  $('riskWord').textContent = word(score, item.state);
+  $('score').hidden = !scored;
+  $('scale').hidden = !scored;
+  $('scoreValue').textContent = scored ? String(score) : '—';
+  $('marker').style.left = `${scored ? score : 0}%`;
+  const games = item.games ? `Based on ${item.games} ${item.pool === 'blitz' ? 'Blitz' : 'Rapid'} games` : '';
+  $('interpretation').textContent = scored ? [games, 'compared with similar ratings'].filter(Boolean).join(', ') : measurement(score, item.pool, item.state);
+  const cues = scored ? item.cues || [] : [];
+  $('cues').hidden = cues.length === 0;
+  $('cues').replaceChildren(...cues.map((cue) => {
+    const row = document.createElement('li');
+    for (const text of [cue.label, cue.direction === 'raises' ? 'Raised the score' : 'Lowered the score']) {
+      const cell = document.createElement('span');
+      cell.textContent = text;
+      row.append(cell);
+    }
+    return row;
+  }));
+  const query = { report: item.job_id, player: item.username, platform: item.platform, pool: item.pool };
+  $('open').href = `${SITE_URL}/?${new URLSearchParams(query)}`;
 }
 
 function render() {
-  const entry = looking ? looked : paired;
-  const ready = entry?.status === 'ready';
-  const auto = $('auto').checked;
-  $('find').setAttribute('aria-expanded', String(looking));
-  $('find').setAttribute(
-    'aria-label',
-    looking ? 'Back to your opponent' : 'Look up a player',
-  );
-  $('find').title = $('find').getAttribute('aria-label');
-  $('lookup').hidden = !looking;
-  $('plate').hidden = looking;
-  $('score').textContent = !ready
-    ? ''
-    : entry.score === null
-      ? '—'
-      : String(entry.score);
-  $('score').dataset.tone = ready ? tone(entry.score) : 'none';
-  $('word').textContent = ready
-    ? word(entry.score, entry.state)
-    : entry?.status === 'pending'
-      ? 'Reading games'
-      : entry?.status === 'error'
-        ? 'Not read'
-        : looking
-          ? 'Look up a player'
-          : auto
-            ? 'Waiting for a game'
-            : 'Automatic checks are off';
-  $('note').textContent = ready
-    ? `${entry.games} rated ${entry.pool} games`
-    : entry?.status === 'error'
-      ? entry.message || 'Start the local Odlin service, then retry.'
-      : entry?.note || '';
-  $('open').hidden = !ready;
-  if (ready)
-    $('open').href =
-      'http://127.0.0.1:3000/?report=' + encodeURIComponent(entry.job_id);
-  $('plate').classList.toggle('empty', !paired);
-  $('initial').textContent = paired
-    ? paired.username.slice(0, 1).toUpperCase()
-    : '';
-  $('name').textContent = paired ? paired.username : 'Opponent';
-  $('where').textContent = paired ? SITE[paired.platform] || '' : '';
-  $('board').classList.toggle('reading', entry?.status === 'pending');
-  $('caveat').hidden = !(ready && entry.score !== null);
+  const platform = context?.platform || platformFromURL(tab?.url);
+  const supported = Boolean(platform);
+  const games = $('auto').checked;
+  const profiles = $('autoProfiles').checked;
+  const kind = context?.kind;
+  const on = kind === 'profile' ? profiles : kind === 'game' ? games : games || profiles;
+  const item = currentEntry();
+
+  $('siteChip').classList.toggle('supported', supported && on);
+  $('siteChip').querySelector('span').textContent = supported ? SITE[platform] : 'Inactive here';
+
+  if ((!item || !on) && Number.isInteger(tab?.id)) sendRuntime({ type: 'paintContext', tab: tab.id, context, enabled: on });
+
+  if (!supported) {
+    stopStages();
+    return setContextState('Not a chess site', 'Open Chess.com or Lichess to start using Odlin.', false);
+  }
+  if (!on) {
+    stopStages();
+    const heading = kind === 'profile' ? 'Profile checks are off' : kind === 'game' ? 'Game checks are off' : 'Odlin is off';
+    return setContextState(heading, 'Turn the switch on below to check players here.', false, `${SITE[platform]} detected`);
+  }
+  if (!item) {
+    stopStages();
+    return setContextState('Ready to analyze', "Start a game or visit a player's profile.", true, `${SITE[platform]} detected`);
+  }
+
+  const seen = context?.player;
+  setPlayer({
+    ...item,
+    avatar: item.avatar || seen?.avatar,
+    rating: item.rating || seen?.rating,
+    title: item.title || seen?.title,
+  });
+  if (item.status === 'pending') {
+    showOnly('pending');
+    setMarkState('analyzing');
+    $('pendingHeading').textContent = item.origin === 'profile' ? 'Analyzing this player' : 'Analyzing your opponent';
+    return startStages();
+  }
+  if (item.status === 'ready') return renderResult(item);
+  stopStages();
+  showOnly('failure');
+  setMarkState('detected');
+  $('failureCopy').textContent = item.message || 'The account could not be analyzed right now.';
 }
 
-async function displayJob(job, current, username) {
-  const deadline = Date.now() + 90000;
-  while (
-    job.status === 'pending' &&
-    generation === current &&
-    Date.now() < deadline
-  ) {
-    looked = {
-      status: 'pending',
-      username,
-      note: 'You can close this and come back.',
-    };
-    render();
-    await new Promise((resolve) => setTimeout(resolve, 1500));
-    job = await fetchJSON('/analyses/' + job.job_id);
-  }
-  if (generation !== current) return;
-  if (job.status === 'pending') {
-    looked = {
-      status: 'pending',
-      username,
-      note: 'Still reading. Reopen to pick it up.',
-    };
+let theme = null;
+function applyTheme() {
+  const shown = theme || (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
+  document.documentElement.dataset.theme = shown;
+  $('themeToggle').setAttribute('aria-label', shown === 'dark' ? 'Switch to light' : 'Switch to dark');
+}
+applyTheme();
+chrome.storage.local.get('theme').then((values) => { theme = values.theme || null; applyTheme(); }).catch(() => {});
+$('themeToggle').addEventListener('click', async () => {
+  theme = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
+  applyTheme();
+  await chrome.storage.local.set({ theme });
+});
+
+$('analyzeElsewhere').href = `${SITE_URL}/`;
+$('avatar').addEventListener('error', () => { $('avatar').hidden = true; });
+$('auto').addEventListener('change', async () => {
+  await chrome.storage.local.set({ auto: $('auto').checked });
+  render();
+});
+$('autoProfiles').addEventListener('change', async () => {
+  await chrome.storage.local.set({ autoProfiles: $('autoProfiles').checked });
+  render();
+});
+$('retry').addEventListener('click', () => {
+  if (Number.isInteger(tab?.id)) sendRuntime({ type: 'resume', tab: tab.id });
+  if (entry) entry = { ...entry, status: 'pending' };
+  render();
+});
+
+(async () => {
+  [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  if (!tab) {
+    context = null;
     render();
     return;
   }
-  await chrome.storage.local.remove('pending');
-  looked = summarize(job);
-  render();
-}
+  const platform = platformFromURL(tab?.url);
+  const keys = [`tab:${tab.id}`, `context:${tab.id}`];
+  const [settings, session] = await Promise.all([
+    chrome.storage.local.get(['auto', 'autoProfiles']),
+    chrome.storage.session.get(keys),
+  ]);
+  $('auto').checked = settings.auto !== false;
+  $('autoProfiles').checked = settings.autoProfiles !== false;
+  entry = session[keys[0]] || null;
+  context = session[keys[1]] || fallbackContext(tab?.url, platform);
 
-$('auto').addEventListener('change', () => {
-  chrome.storage.local.set({ auto: $('auto').checked });
-  render();
-});
-
-$('find').addEventListener('click', () => {
-  looking = !looking;
-  render();
-  if (looking) $('username').focus();
-});
-
-$('lookup').addEventListener('submit', async (e) => {
-  e.preventDefault();
-  const current = ++generation;
-  const username = $('username').value.trim();
-  $('submit').disabled = true;
-  looked = { status: 'pending', username };
-  render();
-  try {
-    const job = await fetchJSON('/analyses', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ username }),
-    });
-    await chrome.storage.local.set({
-      pending: { job_id: job.job_id, username },
-    });
-    await displayJob(job, current, username);
-  } catch (error) {
-    if (generation === current) {
-      looked = { status: 'error', message: error.message };
-      render();
-    }
-  } finally {
-    if (generation === current) $('submit').disabled = false;
-  }
-});
-
-render();
-(async () => {
-  const { auto = true } = await chrome.storage.local.get('auto');
-  $('auto').checked = auto;
-  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  const slot = `tab:${tab.id}`;
   chrome.storage.onChanged.addListener((changes, area) => {
-    if (area === 'session' && slot in changes) {
-      paired = changes[slot].newValue || null;
-      render();
+    if (area === 'session') {
+      if (changes[keys[0]]) entry = changes[keys[0]].newValue || null;
+      if (changes[keys[1]]) context = changes[keys[1]].newValue || context;
     }
-  });
-  paired = (await chrome.storage.session.get(slot))[slot] || null;
-  render();
-  if (paired && paired.status !== 'ready')
-    chrome.runtime.sendMessage({ type: 'resume', tab: tab.id }).catch(() => {});
-  try {
-    const url = new URL(tab.url);
-    if (
-      url.protocol === 'https:' &&
-      ['www.chess.com', 'chess.com'].includes(url.hostname)
-    )
-      $('username').value =
-        url.pathname.match(/^\/member\/([a-zA-Z0-9_-]+)\/?$/)?.[1] || '';
-  } catch {}
-  const { pending } = await chrome.storage.local.get('pending');
-  if (!pending) return;
-  const job = await fetchJSON('/analyses/' + pending.job_id).catch(() => null);
-  if (job?.status !== 'pending') return chrome.storage.local.remove('pending');
-  $('username').value = pending.username;
-  if (!paired) looking = true;
-  $('submit').disabled = true;
-  const current = ++generation;
-  try {
-    await displayJob(job, current, pending.username);
-  } catch {
-    looked = {
-      status: 'error',
-      message: 'Start the local service and check again.',
-    };
+    if (area === 'local') {
+      if (changes.auto) $('auto').checked = changes.auto.newValue !== false;
+      if (changes.autoProfiles) $('autoProfiles').checked = changes.autoProfiles.newValue !== false;
+    }
     render();
-  } finally {
-    if (generation === current) $('submit').disabled = false;
-  }
-})().catch(() => render());
+  });
+
+  render();
+  if (entry?.status === 'pending' || entry?.status === 'error') sendRuntime({ type: 'resume', tab: tab.id });
+})().catch(() => {
+  entry = null;
+  context = null;
+  setContextState('Odlin is ready', 'Open Chess.com or Lichess to start using Odlin.', false);
+});
